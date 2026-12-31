@@ -80,6 +80,7 @@ import com.mobicareapp.extract.RelatedVideo
 import com.mobicareapp.extract.YoutubeStreamFetcher
 import com.mobicareapp.quickplay.WatchLaterStore
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private sealed class QuickPlayState {
@@ -122,6 +123,19 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     var saveTicked by remember(currentUrl) { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    // "I waited a long time but nothing played, why?" — resolving the link itself (looking up the
+    // video's real stream URLs) can take a while on a slow connection with nothing on screen
+    // saying so beyond a bare spinner. This counts the wait out loud.
+    var loadingSeconds by remember(currentUrl) { mutableStateOf(0) }
+    LaunchedEffect(currentUrl, state) {
+        if (state is QuickPlayState.Loading) {
+            loadingSeconds = 0
+            while (true) {
+                delay(1000)
+                loadingSeconds++
+            }
+        }
+    }
 
     // Without this, backgrounding the app (switching to YouTube to tap Share, taking a call,
     // just the screen timing out) re-locks the whole app the moment it comes back — which swaps
@@ -209,7 +223,11 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                     }
                 }
                 is QuickPlayState.Loading -> {
-                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                    Column(modifier = Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = Color.White)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Finding this video… ${loadingSeconds}s", color = Color.White)
+                    }
                 }
                 is QuickPlayState.Error -> {
                     Text(s.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(16.dp))
@@ -249,7 +267,11 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
             when (val s = state) {
                 is QuickPlayState.Loading -> {
                     Box(modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator()
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Finding this video… ${loadingSeconds}s")
+                        }
                     }
                 }
                 is QuickPlayState.Error -> {
@@ -421,6 +443,22 @@ private fun StreamingPlayer(
     // and letterboxed instead of filling the space it actually has.
     var aspectRatio by remember { mutableFloatStateOf(16f / 9f) }
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    // PlayerView's own buffering spinner defaults to OFF, so a slow stream (first start, a seek,
+    // a rebuffer on a weak connection) looked frozen — nothing on screen said whether the app was
+    // doing anything at all. SHOW_BUFFERING_ALWAYS below handles the spinner; this is the "how
+    // long have I been waiting" counter asked for on top of it.
+    var isBuffering by remember { mutableStateOf(false) }
+    var bufferedSeconds by remember { mutableStateOf(0) }
+
+    LaunchedEffect(isBuffering) {
+        if (isBuffering) {
+            bufferedSeconds = 0
+            while (true) {
+                delay(1000)
+                bufferedSeconds++
+            }
+        }
+    }
 
     val player = remember(videoOption.streamUrl, audioOption?.streamUrl) {
         val videoSource = buildMediaSource(context, videoOption)
@@ -461,6 +499,7 @@ private fun StreamingPlayer(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
                     // Only once: STATE_READY recurs on every later rebuffer too, and seeking back
                     // to the resume point each time would undo the user's own later seeks.
                     if (playbackState == Player.STATE_READY && resumePositionMs > 0 && !hasSeekedToResume) {
@@ -481,26 +520,38 @@ private fun StreamingPlayer(
         onDispose { player.release() }
     }
 
-    AndroidView(
-        modifier = if (fillAvailableSpace) {
-            // Landscape/fullscreen: there's no surrounding chrome to fit around, so just fill the
-            // screen and let RESIZE_MODE_FIT do the letterboxing internally.
-            Modifier.fillMaxSize()
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspectRatio)
-                // A vertical video (shorts/reels) at full width can compute taller than the screen —
-                // "maximum full screen" without actually overflowing off the top/bottom.
-                .heightIn(max = (screenHeightDp * 0.8f).dp)
-        },
-        factory = {
-            PlayerView(context).apply {
-                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                useController = true
-                this.player = player
+    val playerModifier = if (fillAvailableSpace) {
+        // Landscape/fullscreen: there's no surrounding chrome to fit around, so just fill the
+        // screen and let RESIZE_MODE_FIT do the letterboxing internally.
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspectRatio)
+            // A vertical video (shorts/reels) at full width can compute taller than the screen —
+            // "maximum full screen" without actually overflowing off the top/bottom.
+            .heightIn(max = (screenHeightDp * 0.8f).dp)
+    }
+
+    Box(modifier = playerModifier, contentAlignment = Alignment.Center) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = {
+                PlayerView(context).apply {
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                    useController = true
+                    this.player = player
+                }
+            }
+        )
+        if (isBuffering) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = Color.White)
+                Spacer(modifier = Modifier.height(8.dp))
+                Text("Buffering… ${bufferedSeconds}s", color = Color.White)
             }
         }
-    )
+    }
 }
