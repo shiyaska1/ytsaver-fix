@@ -1,8 +1,11 @@
 package com.mobicareapp.ui.quickplay
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -148,6 +151,16 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     DisposableEffect(Unit) {
         AppLockManager.acquireLockHold()
         onDispose { AppLockManager.releaseLockHold() }
+    }
+
+    // Without this, Android's own screen-timeout turns the display off mid-video exactly like it
+    // would on any other idle screen — same FLAG_KEEP_SCREEN_ON the saved-media PlayerScreen
+    // already sets for the same reason, cleared again once Watch closes so it doesn't keep the
+    // whole app awake afterward.
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(activity) {
+        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     LaunchedEffect(currentUrl) {
@@ -554,4 +567,13 @@ private fun StreamingPlayer(
             }
         }
     }
+}
+
+private fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
 }
