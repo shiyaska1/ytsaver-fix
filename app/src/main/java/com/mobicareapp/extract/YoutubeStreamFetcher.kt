@@ -3,6 +3,7 @@ package com.mobicareapp.extract
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 data class MediaOption(
     val streamUrl: String,
@@ -21,6 +22,13 @@ data class MediaOption(
     val needsAudioMux: Boolean = false
 )
 
+data class RelatedVideo(
+    val url: String,
+    val title: String,
+    val thumbnailUrl: String?,
+    val durationSeconds: Long
+)
+
 data class FetchedStream(
     val title: String,
     val thumbnailUrl: String?,
@@ -28,7 +36,9 @@ data class FetchedStream(
     val sourceUrl: String,
     /** Highest resolution first. More than one entry only for YouTube — other sources have exactly one (or zero). */
     val videoOptions: List<MediaOption>,
-    val audioOption: MediaOption?
+    val audioOption: MediaOption?,
+    /** "Up next" — tapping one in Watch swaps playback to it in the same window. Empty for non-YouTube links. */
+    val relatedVideos: List<RelatedVideo> = emptyList()
 ) {
     /** The single best video option — what non-YouTube sources always have, and what YouTube's own "best" was before quality selection existed. */
     val videoOption: MediaOption? get() = videoOptions.firstOrNull()
@@ -75,13 +85,27 @@ object YoutubeStreamFetcher {
                     )
                 }
 
+            val relatedVideos = info.relatedItems
+                .orEmpty()
+                .filterIsInstance<StreamInfoItem>()
+                .filter { !it.url.isNullOrBlank() }
+                .map {
+                    RelatedVideo(
+                        url = it.url,
+                        title = it.name.ifBlank { "Untitled" },
+                        thumbnailUrl = it.thumbnails.maxByOrNull { thumb -> thumb.height }?.url,
+                        durationSeconds = it.duration
+                    )
+                }
+
             FetchedStream(
                 title = info.name.ifBlank { "Untitled" },
                 thumbnailUrl = info.thumbnails.maxByOrNull { it.height }?.url,
                 durationSeconds = info.duration,
                 sourceUrl = url,
                 videoOptions = videoOptions,
-                audioOption = bestAudio
+                audioOption = bestAudio,
+                relatedVideos = relatedVideos
             )
         }
     }

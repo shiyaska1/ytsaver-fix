@@ -544,9 +544,25 @@ class DownloadService : Service() {
         private const val NOTIFICATION_ID = 42
         private var activeInstance: DownloadService? = null
 
+        // A save that doesn't go through this service's own queue at all — currently just
+        // QuickPlayScreen's muxed (video-only + audio-only) "Save to my device" — still reports
+        // into the shared [_progress] below so it shows in the same Library card, and this is
+        // how that Cancel button reaches it.
+        @Volatile private var externalCancelHandler: (() -> Unit)? = null
+
         /** Cancels whatever is currently downloading; the rest of the queue keeps going. */
         fun cancelCurrent() {
             activeInstance?.cancelCurrentDownload()
+            externalCancelHandler?.invoke()
+        }
+
+        fun setExternalCancelHandler(handler: (() -> Unit)?) {
+            externalCancelHandler = handler
+        }
+
+        /** Publishes progress for a save that isn't running through this service's own queue (see [setExternalCancelHandler]). */
+        fun reportExternalProgress(caption: String, bytesDone: Long, totalBytes: Long, done: Boolean = false, error: String? = null, savedMedia: SavedMedia? = null) {
+            _progress.value = DownloadProgress(caption, bytesDone, totalBytes, done, error, savedMedia)
         }
 
         // A tiny first request just to read the file's total size off Content-Range.

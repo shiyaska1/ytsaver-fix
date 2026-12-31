@@ -4,16 +4,25 @@ import android.content.Context
 import android.content.res.Configuration
 import android.view.ViewGroup
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -38,7 +47,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -55,6 +66,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import com.mobicareapp.applock.AppLockManager
 import com.mobicareapp.data.MediaType
 import com.mobicareapp.download.DownloadService
@@ -64,6 +76,7 @@ import com.mobicareapp.extract.DirectLinkFetcher
 import com.mobicareapp.extract.FetchedStream
 import com.mobicareapp.extract.GenericVideoFetcher
 import com.mobicareapp.extract.MediaOption
+import com.mobicareapp.extract.RelatedVideo
 import com.mobicareapp.extract.YoutubeStreamFetcher
 import com.mobicareapp.quickplay.WatchLaterStore
 import kotlinx.coroutines.Job
@@ -101,8 +114,12 @@ private sealed class QuickPlayState {
 fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> Unit) {
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var state by remember(rawUrl) { mutableStateOf<QuickPlayState>(QuickPlayState.Loading) }
-    var saveTicked by remember { mutableStateOf(false) }
+    // Tapping a related video below the player (see the "Up next" row) swaps this instead of
+    // closing and re-opening the screen — same window, same pattern as YouTube's own "next video
+    // plays here" behavior, stopping whatever was playing before.
+    var currentUrl by remember(rawUrl) { mutableStateOf(rawUrl) }
+    var state by remember(currentUrl) { mutableStateOf<QuickPlayState>(QuickPlayState.Loading) }
+    var saveTicked by remember(currentUrl) { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
@@ -119,11 +136,11 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         onDispose { AppLockManager.releaseLockHold() }
     }
 
-    LaunchedEffect(rawUrl) {
-        val result = if (DirectLinkFetcher.looksLikeYoutubeUrl(rawUrl)) {
-            YoutubeStreamFetcher.fetch(rawUrl)
+    LaunchedEffect(currentUrl) {
+        val result = if (DirectLinkFetcher.looksLikeYoutubeUrl(currentUrl)) {
+            YoutubeStreamFetcher.fetch(currentUrl)
         } else {
-            DirectLinkFetcher.fetch(rawUrl).recoverCatching { GenericVideoFetcher.fetch(rawUrl).getOrThrow() }
+            DirectLinkFetcher.fetch(currentUrl).recoverCatching { GenericVideoFetcher.fetch(currentUrl).getOrThrow() }
         }
         state = result.fold(
             onSuccess = { stream ->
@@ -140,19 +157,35 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     }
 
     fun stopAnySave() {
-        if (muxJob != null) muxJob?.cancel() else DownloadService.cancelCurrent()
+        if (muxJob != null) {
+            muxJob?.cancel()
+            DownloadService.clearProgress()
+        } else {
+            DownloadService.cancelCurrent()
+        }
     }
 
     fun saveForLater(s: QuickPlayState.Ready) {
         WatchLaterStore.save(
             context = appContext,
-            url = rawUrl,
+            url = currentUrl,
             title = s.stream.title,
             thumbnailUrl = s.stream.thumbnailUrl,
             positionMs = player?.currentPosition ?: resumePositionMs,
             durationSeconds = s.stream.durationSeconds
         )
     }
+
+    fun playRelated(url: String) {
+        stopAnySave()
+        muxJob = null
+        saveTicked = false
+        currentUrl = url
+    }
+
+    // The saved resume point only makes sense for the link Watch was actually opened on — once
+    // "Up next" swaps to a different video, it starts from the beginning like any other tap would.
+    val effectiveResumePositionMs = if (currentUrl == rawUrl) resumePositionMs else 0L
 
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -169,7 +202,7 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                         StreamingPlayer(
                             videoOption = s.videoOption,
                             audioOption = s.audioOption,
-                            resumePositionMs = resumePositionMs,
+                            resumePositionMs = effectiveResumePositionMs,
                             fillAvailableSpace = true,
                             onPlayerReady = { player = it }
                         )
@@ -209,7 +242,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             when (val s = state) {
@@ -226,7 +260,7 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                     StreamingPlayer(
                         videoOption = s.videoOption,
                         audioOption = s.audioOption,
-                        resumePositionMs = resumePositionMs,
+                        resumePositionMs = effectiveResumePositionMs,
                         onPlayerReady = { player = it }
                     )
 
@@ -237,16 +271,30 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                                 saveTicked = checked
                                 if (checked) {
                                     if (s.audioOption != null) {
+                                        // Reported right away (0/0, indeterminate) rather than waiting for the
+                                        // first real byte count — otherwise ticking this looked like nothing
+                                        // happened until the whole mux finished, with no sign it had even started.
+                                        DownloadService.reportExternalProgress(s.stream.title, 0, 0)
                                         muxJob = scope.launch {
-                                            HighQualityMuxDownloader.downloadAndMux(
-                                                context = appContext,
-                                                videoOption = s.videoOption,
-                                                audioOption = s.audioOption,
-                                                caption = s.stream.title,
-                                                sourceUrl = s.stream.sourceUrl,
-                                                thumbnailUrl = s.stream.thumbnailUrl,
-                                                durationSeconds = s.stream.durationSeconds
-                                            )
+                                            DownloadService.setExternalCancelHandler { muxJob?.cancel() }
+                                            try {
+                                                val result = HighQualityMuxDownloader.downloadAndMux(
+                                                    context = appContext,
+                                                    videoOption = s.videoOption,
+                                                    audioOption = s.audioOption,
+                                                    caption = s.stream.title,
+                                                    sourceUrl = s.stream.sourceUrl,
+                                                    thumbnailUrl = s.stream.thumbnailUrl,
+                                                    durationSeconds = s.stream.durationSeconds,
+                                                    onProgress = { done, total -> DownloadService.reportExternalProgress(s.stream.title, done, total) }
+                                                )
+                                                result.fold(
+                                                    onSuccess = { saved -> DownloadService.reportExternalProgress(s.stream.title, 1, 1, done = true, savedMedia = saved) },
+                                                    onFailure = { e -> DownloadService.reportExternalProgress(s.stream.title, 0, 0, done = true, error = e.message) }
+                                                )
+                                            } finally {
+                                                DownloadService.setExternalCancelHandler(null)
+                                            }
                                         }
                                     } else {
                                         DownloadService.start(
@@ -293,6 +341,54 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                             modifier = Modifier.weight(1f)
                         ) { Text("Cancel") }
                     }
+
+                    if (s.stream.relatedVideos.isNotEmpty()) {
+                        UpNextRow(related = s.stream.relatedVideos, onSelect = { playRelated(it.url) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * "Up next" — tapping one here stops whatever's playing and starts this one in the same window,
+ * the same way YouTube's own related-videos strip works, instead of closing back out to Library.
+ */
+@Composable
+private fun UpNextRow(related: List<RelatedVideo>, onSelect: (RelatedVideo) -> Unit) {
+    Column {
+        Text("Up next", style = MaterialTheme.typography.titleSmall)
+        Spacer(modifier = Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(related, key = { it.url }) { video ->
+                Column(
+                    modifier = Modifier
+                        .width(160.dp)
+                        .clickable { onSelect(video) }
+                ) {
+                    if (video.thumbnailUrl != null) {
+                        AsyncImage(
+                            model = video.thumbnailUrl,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(90.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                        )
+                    }
+                    Text(
+                        video.title,
+                        maxLines = 2,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
             }
         }

@@ -55,7 +55,11 @@ object HighQualityMuxDownloader {
         caption: String,
         sourceUrl: String,
         thumbnailUrl: String?,
-        durationSeconds: Long
+        durationSeconds: Long,
+        // Lets the caller (QuickPlayScreen) surface this into the same Library "Downloading…"
+        // card DownloadService's own queue shows — without this, saving a muxed quality looked
+        // like nothing had happened until the whole thing finished.
+        onProgress: (bytesDone: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): Result<SavedMedia> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
@@ -67,8 +71,14 @@ object HighQualityMuxDownloader {
             val videoTemp = File(cacheDir, "mux_video_${System.nanoTime()}.tmp")
             val audioTemp = File(cacheDir, "mux_audio_${System.nanoTime()}.tmp")
             try {
-                fetchToFile(videoOption, videoTemp)
-                fetchToFile(audioOption, audioTemp)
+                var videoTotal = 0L
+                var audioTotal = 0L
+                var videoDone = 0L
+                var audioDone = 0L
+                fun reportCombined() = onProgress(videoDone + audioDone, videoTotal + audioTotal)
+
+                fetchToFile(videoOption, videoTemp, onTotalKnown = { videoTotal = it }, onProgress = { done -> videoDone = done; reportCombined() })
+                fetchToFile(audioOption, audioTemp, onTotalKnown = { audioTotal = it }, onProgress = { done -> audioDone = done; reportCombined() })
 
                 val args = arrayOf(
                     "-y",
@@ -118,7 +128,12 @@ object HighQualityMuxDownloader {
      * "Merging…" just sat there. Re-requesting in ranged chunks (a fresh connection each time)
      * resets that throttle window the same way.
      */
-    private fun fetchToFile(option: MediaOption, target: File) {
+    private fun fetchToFile(
+        option: MediaOption,
+        target: File,
+        onTotalKnown: (Long) -> Unit = {},
+        onProgress: (bytesDone: Long) -> Unit = {}
+    ) {
         fun request(range: LongRange?) = Request.Builder().url(option.streamUrl)
             .header("User-Agent", BROWSER_USER_AGENT)
             .apply {
@@ -135,10 +150,12 @@ object HighQualityMuxDownloader {
             if (response.code == 206) {
                 val totalBytes = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
                     ?: throw IOException("Server didn't report a size for ${option.label}")
+                onTotalKnown(totalBytes)
                 RandomAccessFile(target, "rw").use { raf ->
                     val probed = body.bytes()
                     raf.write(probed)
                     var offset = probed.size.toLong()
+                    onProgress(offset)
                     while (offset < totalBytes) {
                         val end = minOf(offset + CHUNK_SIZE_BYTES - 1, totalBytes - 1)
                         client.newCall(request(offset..end)).execute().use { chunkResponse ->
@@ -148,11 +165,13 @@ object HighQualityMuxDownloader {
                             raf.write(chunkBody.bytes())
                         }
                         offset = end + 1
+                        onProgress(offset)
                     }
                 }
             } else {
                 // Server ignored the Range header (200, whole body from byte 0) - nothing to chunk against, just stream it.
                 target.outputStream().use { out -> body.byteStream().use { input -> input.copyTo(out) } }
+                onProgress(target.length())
             }
         }
         if (target.length() <= 0L) throw IOException("Downloaded ${option.label} stream was empty")
