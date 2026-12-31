@@ -62,6 +62,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -436,9 +437,13 @@ private fun buildMediaSource(context: Context, option: MediaOption): MediaSource
         option.referer?.let { put("Referer", it) }
         option.cookie?.let { put("Cookie", it) }
     }
-    val dataSourceFactory = DefaultHttpDataSource.Factory()
+    val upstreamFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(BROWSER_USER_AGENT)
         .setDefaultRequestProperties(headers)
+    // See ChunkedHttpDataSource's own header comment: a plain DefaultHttpDataSource here would
+    // keep one connection open for the whole video, which googlevideo.com throttles down to
+    // real-time speed after its initial burst — the actual cause of the mid-playback stalls.
+    val dataSourceFactory = DataSource.Factory { ChunkedHttpDataSource(upstreamFactory) }
     return ProgressiveMediaSource.Factory(dataSourceFactory)
         .createMediaSource(MediaItem.fromUri(option.streamUrl))
 }
