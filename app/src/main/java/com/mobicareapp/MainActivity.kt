@@ -301,6 +301,11 @@ private fun AppRoot(activity: FragmentActivity) {
                         onOpenBrowser = { url ->
                             if (url != null) openInBrowse(url)
                             navController.navigate("browser")
+                        },
+                        onOpenQuickPlay = { url, resumePositionMs ->
+                            // Navigation itself is driven by the LaunchedEffect(pendingQuickPlayUrl)
+                            // below (same path a share intent uses) — just set the request here.
+                            PendingQuickPlayUrl.set(url, resumePositionMs)
                         }
                     )
                 }
@@ -332,12 +337,14 @@ private fun AppRoot(activity: FragmentActivity) {
                     }
                 }
                 composable("quickplay") {
-                    val url = pendingQuickPlayUrl
-                    if (url != null) {
+                    val request = pendingQuickPlayUrl
+                    if (request != null) {
                         QuickPlayScreen(
-                            rawUrl = url,
+                            rawUrl = request.url,
+                            resumePositionMs = request.resumePositionMs,
                             onClose = {
                                 PendingQuickPlayUrl.consume()
+                                selectedTab = 1
                                 navController.popBackStack("main", false)
                             }
                         )
@@ -355,7 +362,8 @@ private fun MainScaffold(
     selectedTab: Int,
     onTabSelected: (Int) -> Unit,
     onOpenVideo: (List<SavedMedia>, Int, Boolean) -> Unit,
-    onOpenBrowser: (String?) -> Unit
+    onOpenBrowser: (String?) -> Unit,
+    onOpenQuickPlay: (url: String, resumePositionMs: Long) -> Unit
 ) {
     Scaffold(
         bottomBar = {
@@ -390,7 +398,7 @@ private fun MainScaffold(
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
                 0 -> HomeScreen(onOpenBrowser = onOpenBrowser)
-                1 -> LibraryScreen(onOpenVideo = onOpenVideo)
+                1 -> LibraryScreen(onOpenVideo = onOpenVideo, onOpenQuickPlay = onOpenQuickPlay)
                 2 -> ScanScreen()
                 else -> RecordScreen()
             }

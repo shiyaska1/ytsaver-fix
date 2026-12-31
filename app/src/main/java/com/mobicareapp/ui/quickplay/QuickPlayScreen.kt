@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -27,21 +28,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.mobicareapp.data.MediaType
 import com.mobicareapp.download.DownloadService
@@ -52,6 +60,7 @@ import com.mobicareapp.extract.FetchedStream
 import com.mobicareapp.extract.GenericVideoFetcher
 import com.mobicareapp.extract.MediaOption
 import com.mobicareapp.extract.YoutubeStreamFetcher
+import com.mobicareapp.quickplay.WatchLaterStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -63,31 +72,34 @@ private sealed class QuickPlayState {
 }
 
 /**
- * Opened straight from a share ("Share" from YouTube or a browser, picking this app) instead of
- * the normal paste-a-link-then-pick-a-quality-then-wait-for-a-download flow: the video starts
- * playing from its own googlevideo/CDN URL(s) immediately, with no download to wait on at all.
+ * Opened straight from a share ("Share" from YouTube or a browser, picking this app), or from the
+ * Library's Watch Later row, instead of the normal paste-a-link-then-pick-a-quality-then-wait flow:
+ * the video starts playing from its own CDN URL(s) immediately, with no download to wait on.
  *
- * Many YouTube videos have no "progressive" (video+audio already combined) stream at all anymore
- * — only separate video-only and audio-only DASH tracks exist, which the Save tab's own download
- * path has to mux together with ffmpeg afterward. Refusing to play those here at all (as this
- * screen first did) meant most videos just showed an error instead of playing. Instead, when
- * there's no progressive option, ExoPlayer streams the video-only and audio-only URLs
- * side by side with [MergingMediaSource], which keeps them in sync live — no download, no
- * muxing, no waiting, same as it would for a progressive stream.
+ * Many YouTube videos have no "progressive" (video+audio combined) stream at all anymore — only
+ * separate video-only and audio-only DASH tracks. ExoPlayer streams both side by side with
+ * [MergingMediaSource], kept in sync live — no download, no ffmpeg muxing, no extra wait.
  *
- * Saving to the device is a separate opt-in (default off): a progressive pick saves through the
- * same [DownloadService] queue every other save in the app uses, while a video-only pick saves
- * through [HighQualityMuxDownloader] (the Save tab's own "Merging…" path) instead, since that's
- * the one that actually knows how to produce a single saved MP4 from two separate streams.
+ * "Save to my device" (default off) is the only way anything is written to storage: a progressive
+ * pick saves through [DownloadService]; a video-only pick saves through [HighQualityMuxDownloader]
+ * (the only path that knows how to combine two separate streams into one saved file). Watching
+ * itself never touches disk — ExoPlayer only buffers in memory, released the moment this screen
+ * closes.
+ *
+ * "Watch later" doesn't save the video either — it records just the link, title, thumbnail and
+ * the exact position played to in [WatchLaterStore], shown in the Library. Resuming it re-opens
+ * this same screen, re-resolves the link (a googlevideo.com URL is signed and expires, so the old
+ * one can't just be replayed) and seeks straight to that position once ready.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QuickPlayScreen(rawUrl: String, onClose: () -> Unit) {
+fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> Unit) {
     val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var state by remember(rawUrl) { mutableStateOf<QuickPlayState>(QuickPlayState.Loading) }
     var saveTicked by remember { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
     LaunchedEffect(rawUrl) {
         val result = if (DirectLinkFetcher.looksLikeYoutubeUrl(rawUrl)) {
@@ -111,6 +123,17 @@ fun QuickPlayScreen(rawUrl: String, onClose: () -> Unit) {
 
     fun stopAnySave() {
         if (muxJob != null) muxJob?.cancel() else DownloadService.cancelCurrent()
+    }
+
+    fun saveForLater(s: QuickPlayState.Ready) {
+        WatchLaterStore.save(
+            context = appContext,
+            url = rawUrl,
+            title = s.stream.title,
+            thumbnailUrl = s.stream.thumbnailUrl,
+            positionMs = player?.currentPosition ?: resumePositionMs,
+            durationSeconds = s.stream.durationSeconds
+        )
     }
 
     Scaffold(
@@ -141,7 +164,12 @@ fun QuickPlayScreen(rawUrl: String, onClose: () -> Unit) {
                     Button(onClick = onClose) { Text("Close") }
                 }
                 is QuickPlayState.Ready -> {
-                    StreamingPlayer(videoOption = s.videoOption, audioOption = s.audioOption)
+                    StreamingPlayer(
+                        videoOption = s.videoOption,
+                        audioOption = s.audioOption,
+                        resumePositionMs = resumePositionMs,
+                        onPlayerReady = { player = it }
+                    )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(
@@ -187,9 +215,16 @@ fun QuickPlayScreen(rawUrl: String, onClose: () -> Unit) {
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        // Leaves whatever is playing/saving running (a save in progress keeps going in the
-                        // background queue) and just closes this screen — for "I'll finish this later".
-                        OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f)) { Text("Watch later") }
+                        // Doesn't save the video — just the link and the exact position, shown in
+                        // the Library, so there's nothing to wait for here either. A save already
+                        // in progress keeps going in the background queue either way.
+                        OutlinedButton(
+                            onClick = {
+                                saveForLater(s)
+                                onClose()
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Watch later") }
                         // Stops playback AND any save this screen started, so nothing is left behind.
                         Button(
                             onClick = {
@@ -218,31 +253,89 @@ private fun buildMediaSource(context: Context, option: MediaOption): MediaSource
 }
 
 @Composable
-private fun StreamingPlayer(videoOption: MediaOption, audioOption: MediaOption?) {
+private fun StreamingPlayer(
+    videoOption: MediaOption,
+    audioOption: MediaOption?,
+    resumePositionMs: Long,
+    onPlayerReady: (ExoPlayer) -> Unit
+) {
     val context = LocalContext.current
+    // 16:9 until the real video's own dimensions are known (onVideoSizeChanged, below) — a fixed
+    // 16:9 box is what made every non-16:9 video (vertical shorts/reels especially) render tiny
+    // and letterboxed instead of filling the space it actually has.
+    var aspectRatio by remember { mutableFloatStateOf(16f / 9f) }
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+
     val player = remember(videoOption.streamUrl, audioOption?.streamUrl) {
         val videoSource = buildMediaSource(context, videoOption)
         // A video-only DASH stream has no audio track at all — merge in the separate audio-only
-        // stream so playback has sound, same picture ExoPlayer would build from a DASH manifest,
-        // just assembled by hand here since these two URLs come from NewPipeExtractor separately.
-        val mediaSource = if (audioOption != null) MergingMediaSource(videoSource, buildMediaSource(context, audioOption)) else videoSource
+        // stream so playback has sound, the same picture ExoPlayer would build from a DASH
+        // manifest, just assembled by hand here since NewPipeExtractor hands the two URLs over
+        // separately.
+        // adjustPeriodTimeOffsets=true: the video-only and audio-only tracks are two independent
+        // streams NewPipeExtractor hands over separately, not pieces of one DASH manifest that
+        // already share a timeline — without this they can start at slightly different internal
+        // offsets, which is what showed up as video running ahead of its own audio.
+        val mediaSource = if (audioOption != null) {
+            MergingMediaSource(true, videoSource, buildMediaSource(context, audioOption))
+        } else {
+            videoSource
+        }
+
+        var hasSeekedToResume = false
 
         ExoPlayer.Builder(context).build().apply {
+            // Without this, this screen's playback and the app's own background audio player
+            // (Library's queue, which already does request audio focus) run at the same time with
+            // neither aware of the other — two or three overlapping, out-of-sync tracks is exactly
+            // what that sounds like. Opting into audio focus here makes Android's normal
+            // focus-arbitration pause the other one automatically the moment this one starts.
+            setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                true
+            )
+            addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        aspectRatio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    // Only once: STATE_READY recurs on every later rebuffer too, and seeking back
+                    // to the resume point each time would undo the user's own later seeks.
+                    if (playbackState == Player.STATE_READY && resumePositionMs > 0 && !hasSeekedToResume) {
+                        hasSeekedToResume = true
+                        seekTo(resumePositionMs)
+                    }
+                }
+            })
             setMediaSource(mediaSource)
             playWhenReady = true
             prepare()
         }
     }
 
+    LaunchedEffect(player) { onPlayerReady(player) }
+
     DisposableEffect(player) {
         onDispose { player.release() }
     }
 
     AndroidView(
-        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspectRatio)
+            // A vertical video (shorts/reels) at full width can compute taller than the screen —
+            // "maximum full screen" without actually overflowing off the top/bottom.
+            .heightIn(max = (screenHeightDp * 0.8f).dp),
         factory = {
             PlayerView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 useController = true
                 this.player = player
             }

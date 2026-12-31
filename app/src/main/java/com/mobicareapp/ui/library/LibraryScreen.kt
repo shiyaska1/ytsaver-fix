@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -115,6 +116,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.mobicareapp.quickplay.WatchLaterEntry
+import com.mobicareapp.quickplay.WatchLaterStore
 import androidx.core.content.FileProvider
 import com.mobicareapp.applock.AppLockManager
 import com.mobicareapp.data.MediaAccess
@@ -165,6 +168,7 @@ private val MIN_AGE_OPTIONS = listOf(
 @Composable
 fun LibraryScreen(
     onOpenVideo: (queue: List<SavedMedia>, startIndex: Int, loop: Boolean) -> Unit,
+    onOpenQuickPlay: (url: String, resumePositionMs: Long) -> Unit = { _, _ -> },
     viewModel: LibraryViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -175,6 +179,8 @@ fun LibraryScreen(
     val context = LocalContext.current
     val downloadProgress by DownloadService.progress.collectAsState()
     val queuedDownloads by DownloadService.queueSize.collectAsState()
+    LaunchedEffect(Unit) { WatchLaterStore.load(context) }
+    val watchLaterEntries by WatchLaterStore.entries.collectAsState()
 
     // A freshly-recorded video would otherwise be invisible under Library's default Audio-only
     // filter — nothing "failed" to save, it's just hidden — so recording a video switches the
@@ -536,6 +542,14 @@ fun LibraryScreen(
 
             CompactNowPlayingBar(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
 
+            if (watchLaterEntries.isNotEmpty()) {
+                WatchLaterRow(
+                    entries = watchLaterEntries,
+                    onOpen = { entry -> onOpenQuickPlay(entry.url, entry.positionMs) },
+                    onRemove = { entry -> WatchLaterStore.remove(context, entry.url) }
+                )
+            }
+
             if (state.category != CategoryFilter.ALL && state.items.isNotEmpty()) {
                 PlayAllRow(
                     isVideo = state.category == CategoryFilter.VIDEO,
@@ -679,6 +693,69 @@ fun LibraryScreen(
                         )
                     }
                 }
+        }
+    }
+}
+
+/**
+ * Links left with "Watch later" from the Watch screen — not a saved file, just the link, title,
+ * thumbnail and the exact position watching stopped at. Tapping one resumes it from there;
+ * dismissing (×) just forgets it, same as it never having been watched.
+ */
+@Composable
+private fun WatchLaterRow(
+    entries: List<WatchLaterEntry>,
+    onOpen: (WatchLaterEntry) -> Unit,
+    onRemove: (WatchLaterEntry) -> Unit
+) {
+    Column(modifier = Modifier.padding(top = 4.dp)) {
+        Text(
+            "Watch later",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+        )
+        LazyRow(
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(entries, key = { it.url }) { entry ->
+                Card(
+                    modifier = Modifier
+                        .width(160.dp)
+                        .clickable { onOpen(entry) }
+                ) {
+                    Column {
+                        Box {
+                            if (entry.thumbnailUrl != null) {
+                                AsyncImage(
+                                    model = entry.thumbnailUrl,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxWidth().height(90.dp)
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxWidth().height(90.dp).background(MaterialTheme.colorScheme.surfaceVariant))
+                            }
+                            IconButton(
+                                onClick = { onRemove(entry) },
+                                modifier = Modifier.align(Alignment.TopEnd).size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Remove",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            entry.title,
+                            maxLines = 2,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(6.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
