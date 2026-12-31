@@ -66,7 +66,9 @@ import com.mobicareapp.ui.player.PipState
 import com.mobicareapp.ui.browser.BrowserScreen
 import com.mobicareapp.ui.browser.openInBrowse
 import com.mobicareapp.ui.player.PlayerScreen
+import com.mobicareapp.quickplay.PendingQuickPlayUrl
 import com.mobicareapp.record.PendingQuickRecordAction
+import com.mobicareapp.ui.quickplay.QuickPlayScreen
 import com.mobicareapp.ui.record.RecordScreen
 import com.mobicareapp.ui.scan.ScanScreen
 import com.mobicareapp.ui.theme.YtSaverTheme
@@ -132,6 +134,19 @@ class MainActivity : FragmentActivity() {
      * the handwriting notepad, and open the notepad, which transcribes voices and puts pictures on free screens.
      */
     private fun handleShareIntent(intent: Intent?) {
+        // A link (not a file): YouTube's own "Share" button, or a browser's "Share link", send a
+        // text/plain EXTRA_TEXT rather than an EXTRA_STREAM Uri — routed straight to instant
+        // playback instead of the handwriting-notepad file inbox below.
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val url = sharedText?.let { text -> Regex("https?://\\S+").find(text)?.value }
+            if (url != null) {
+                intent.action = null
+                PendingQuickPlayUrl.set(url)
+            }
+            return
+        }
+
         val shared: List<Uri> = when (intent?.action) {
             Intent.ACTION_SEND -> listOfNotNull(
                 if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -265,6 +280,12 @@ private fun AppRoot(activity: FragmentActivity) {
             selectedTab = 2
         }
     }
+    // A link shared here from another app (YouTube's own "Share" button, a browser's "Share
+    // link") jumps straight to watching it — skips the paste box and quality dialog entirely.
+    val pendingQuickPlayUrl by PendingQuickPlayUrl.pending.collectAsState()
+    LaunchedEffect(pendingQuickPlayUrl) {
+        if (pendingQuickPlayUrl != null) navController.navigate("quickplay")
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f)) {
@@ -307,6 +328,18 @@ private fun AppRoot(activity: FragmentActivity) {
                                 navController.popBackStack()
                             },
                             onFullscreenChange = { }
+                        )
+                    }
+                }
+                composable("quickplay") {
+                    val url = pendingQuickPlayUrl
+                    if (url != null) {
+                        QuickPlayScreen(
+                            rawUrl = url,
+                            onClose = {
+                                PendingQuickPlayUrl.consume()
+                                navController.popBackStack("main", false)
+                            }
                         )
                     }
                 }
