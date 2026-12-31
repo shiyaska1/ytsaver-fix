@@ -80,9 +80,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
 
     // Room (caption/name + metadata database)
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    // Bumped from 2.6.1: that version's KSP processor fails ("unexpected jvm signature V")
+    // under the Kotlin/KSP versions NewPipeExtractor v0.27.3 forced this project onto.
+    implementation("androidx.room:room-runtime:2.8.5")
+    implementation("androidx.room:room-ktx:2.8.5")
+    ksp("androidx.room:room-compiler:2.8.5")
 
     // Networking
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
