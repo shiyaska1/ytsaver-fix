@@ -1,6 +1,7 @@
 package com.mobicareapp.ui.quickplay
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Configuration
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +29,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -38,12 +41,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -124,6 +129,9 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     // closing and re-opening the screen — same window, same pattern as YouTube's own "next video
     // plays here" behavior, stopping whatever was playing before.
     var currentUrl by remember(rawUrl) { mutableStateOf(rawUrl) }
+    // Every video tapped from the "Up next" row pushes the one being left here, so there's a way
+    // back to it (and from there, further back) instead of being stuck on whatever's playing now.
+    val backStack = remember(rawUrl) { mutableStateListOf<String>() }
     var state by remember(currentUrl) { mutableStateOf<QuickPlayState>(QuickPlayState.Loading) }
     var saveTicked by remember(currentUrl) { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
@@ -209,8 +217,22 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         stopAnySave()
         muxJob = null
         saveTicked = false
+        backStack.add(currentUrl)
         currentUrl = url
     }
+
+    fun goBack() {
+        val previous = backStack.removeLastOrNull() ?: return
+        stopAnySave()
+        muxJob = null
+        saveTicked = false
+        currentUrl = previous
+    }
+
+    // Lets the phone's own back gesture/button step back through the related-video chain first,
+    // the same thing the visible "Back to previous video" row (below the player) does — only
+    // closing Watch outright once there's nothing left to step back to.
+    BackHandler(enabled = backStack.isNotEmpty()) { goBack() }
 
     // The saved resume point only makes sense for the link Watch was actually opened on — once
     // "Up next" swaps to a different video, it starts from the beginning like any other tap would.
@@ -377,6 +399,17 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                             },
                             modifier = Modifier.weight(1f)
                         ) { Text("Cancel") }
+                    }
+
+                    // Only shown once "Up next" has actually been used to switch videos — the
+                    // phone's own back button/gesture does the same thing (see BackHandler
+                    // above), this is just a visible way to do it too.
+                    if (backStack.isNotEmpty()) {
+                        TextButton(onClick = { goBack() }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Back to previous video")
+                        }
                     }
 
                     if (s.stream.relatedVideos.isNotEmpty()) {
