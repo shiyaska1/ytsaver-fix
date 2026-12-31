@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +62,7 @@ private sealed class QuickPlayState {
  * [DownloadService] queue every other save in the app uses, started only if the checkbox is
  * ticked, while watching continues unaffected either way.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QuickPlayScreen(rawUrl: String, onClose: () -> Unit) {
     val appContext = LocalContext.current.applicationContext
