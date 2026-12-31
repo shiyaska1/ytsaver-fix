@@ -1,7 +1,9 @@
 package com.mobicareapp.ui.quickplay
 
 import android.content.Context
+import android.content.res.Configuration
 import android.view.ViewGroup
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
@@ -35,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -51,6 +55,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.mobicareapp.applock.AppLockManager
 import com.mobicareapp.data.MediaType
 import com.mobicareapp.download.DownloadService
 import com.mobicareapp.download.HighQualityMuxDownloader
@@ -101,6 +106,19 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     var muxJob by remember { mutableStateOf<Job?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
 
+    // Without this, backgrounding the app (switching to YouTube to tap Share, taking a call,
+    // just the screen timing out) re-locks the whole app the moment it comes back — which swaps
+    // this screen out for the lock screen, disposing the player underneath it and killing both
+    // audio and video. That's exactly what made "share a link and it just starts playing" feel
+    // broken, and it's the same reason playback couldn't keep going in the background. Holding
+    // the lock open for as long as Watch is on screen (same pattern the canvas editor already
+    // uses for its own unsaved state) fixes both: the lock screen never covers this one, and
+    // playback survives being backgrounded and brought back.
+    DisposableEffect(Unit) {
+        AppLockManager.acquireLockHold()
+        onDispose { AppLockManager.releaseLockHold() }
+    }
+
     LaunchedEffect(rawUrl) {
         val result = if (DirectLinkFetcher.looksLikeYoutubeUrl(rawUrl)) {
             YoutubeStreamFetcher.fetch(rawUrl)
@@ -134,6 +152,47 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
             positionMs = player?.currentPosition ?: resumePositionMs,
             durationSeconds = s.stream.durationSeconds
         )
+    }
+
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    if (isLandscape) {
+        // Rotating to landscape is the "maximize"/fullscreen gesture here — the top bar and the
+        // save/watch-later/cancel row below it only ate into the video's own space with nothing
+        // to show for it once there's no portrait layout to return to with a tap. Close still
+        // works, just as a small floating button over the video instead of in a bar that isn't
+        // there anymore.
+        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
+            when (val s = state) {
+                is QuickPlayState.Ready -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        StreamingPlayer(
+                            videoOption = s.videoOption,
+                            audioOption = s.audioOption,
+                            resumePositionMs = resumePositionMs,
+                            fillAvailableSpace = true,
+                            onPlayerReady = { player = it }
+                        )
+                    }
+                }
+                is QuickPlayState.Loading -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+                is QuickPlayState.Error -> {
+                    Text(s.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(16.dp))
+                }
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(12.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), shape = CircleShape)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+            }
+        }
+        return
     }
 
     Scaffold(
@@ -257,6 +316,7 @@ private fun StreamingPlayer(
     videoOption: MediaOption,
     audioOption: MediaOption?,
     resumePositionMs: Long,
+    fillAvailableSpace: Boolean = false,
     onPlayerReady: (ExoPlayer) -> Unit
 ) {
     val context = LocalContext.current
@@ -326,12 +386,18 @@ private fun StreamingPlayer(
     }
 
     AndroidView(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(aspectRatio)
-            // A vertical video (shorts/reels) at full width can compute taller than the screen —
-            // "maximum full screen" without actually overflowing off the top/bottom.
-            .heightIn(max = (screenHeightDp * 0.8f).dp),
+        modifier = if (fillAvailableSpace) {
+            // Landscape/fullscreen: there's no surrounding chrome to fit around, so just fill the
+            // screen and let RESIZE_MODE_FIT do the letterboxing internally.
+            Modifier.fillMaxSize()
+        } else {
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                // A vertical video (shorts/reels) at full width can compute taller than the screen —
+                // "maximum full screen" without actually overflowing off the top/bottom.
+                .heightIn(max = (screenHeightDp * 0.8f).dp)
+        },
         factory = {
             PlayerView(context).apply {
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
