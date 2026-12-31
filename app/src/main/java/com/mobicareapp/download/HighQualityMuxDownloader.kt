@@ -8,6 +8,7 @@ import com.mobicareapp.YtSaverApp
 import com.mobicareapp.data.MediaType
 import com.mobicareapp.data.SavedMedia
 import com.mobicareapp.edit.ffmpegErrorDetail
+import com.mobicareapp.extract.BROWSER_USER_AGENT
 import com.mobicareapp.extract.MediaOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,13 +75,19 @@ object HighQualityMuxDownloader {
         }
     }
 
-    /** Trailing space included when non-empty, so it can be spliced straight before the `-i`. Rarely needed in practice — YouTube's own CDN URLs generally don't require a cookie or referer, unlike the sites GenericVideoFetcher/DirectLinkFetcher scrape. */
+    /** Trailing space included when non-empty, so it can be spliced straight before the `-i`.
+     * A User-Agent is always sent: ffmpeg's own HTTP client otherwise identifies itself as
+     * "Lavf/..." on every request, and googlevideo.com's CDN rejects that (403) on these
+     * video-only/audio-only DASH URLs even though the same URL works fine from a browser —
+     * the same reason [BROWSER_USER_AGENT] is already forced for every other HTTP path in this
+     * app (see its own doc comment). Referer/Cookie are added on top where a source needs them. */
     private fun headerArgs(option: MediaOption): String {
         val headerLines = buildString {
+            append("User-Agent: $BROWSER_USER_AGENT\r\n")
             if (!option.referer.isNullOrBlank()) append("Referer: ${option.referer}\r\n")
             if (!option.cookie.isNullOrBlank()) append("Cookie: ${option.cookie}\r\n")
         }
-        return if (headerLines.isEmpty()) "" else "-headers \"$headerLines\" "
+        return "-headers \"$headerLines\" "
     }
 
     private fun sanitizeFileName(name: String): String {

@@ -177,8 +177,38 @@ object VideoCropProcessor {
 internal fun ffmpegErrorDetail(session: Session): String {
     val logs = runCatching { session.allLogsAsString }.getOrNull()?.trim().orEmpty()
     return when {
-        logs.isNotBlank() -> logs.takeLast(600)
+        logs.isNotBlank() -> summarizeFfmpegLog(logs)
         !session.failStackTrace.isNullOrBlank() -> session.failStackTrace
         else -> "FFmpeg failed (return code ${session.returnCode})"
     }
 }
+
+/**
+ * A plain `takeLast(600)` on the raw log is dominated by whatever the command's own input URLs
+ * were (YouTube's googlevideo.com links run 1-3k characters), which just pushes the actual
+ * one-line reason (e.g. "Server returned 403 Forbidden") out of that trailing window — shown to
+ * the user, that reads as an unexplained dump of URL-encoded query params with no error in sight.
+ * Picks the last log line that looks like an actual reason instead, and shortens any URL inside
+ * it so the real words stay readable.
+ */
+private val ERROR_HINTS = listOf(
+    "error", "forbidden", "unauthorized", "denied", "returned", "failed", "could not", "unable to",
+    "timed out", "timeout", "no such", "not found", "invalid", "refused", "reset by peer"
+)
+
+private fun summarizeFfmpegLog(logs: String): String {
+    val reasonLine = logs.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .lastOrNull { line -> ERROR_HINTS.any { hint -> line.contains(hint, ignoreCase = true) } }
+    val chosen = reasonLine ?: logs.takeLast(600)
+    return shortenUrls(chosen).take(600)
+}
+
+/** Replaces any http(s) URL longer than 80 characters with a shortened "host/path...(+N)" form. */
+private fun shortenUrls(text: String): String =
+    Regex("https?://\\S{80,}").replace(text) { match ->
+        val url = match.value
+        val cut = url.take(80)
+        "$cut...(+${url.length - 80} more)"
+    }
