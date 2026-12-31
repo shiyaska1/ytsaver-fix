@@ -2,6 +2,7 @@ package com.mobicareapp.extract
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
@@ -73,8 +74,14 @@ object YoutubeStreamFetcher {
                 .values
                 .map { atThisResolution -> atThisResolution.firstOrNull { !it.needsAudioMux } ?: atThisResolution.first() }
 
-            val bestAudio = info.audioStreams
-                .filter { !it.url.isNullOrBlank() }
+            // YouTube's own multi-language dubs show up here as extra audio-only tracks tagged
+            // DUBBED/DESCRIPTIVE/SECONDARY — picking by bitrate alone could land on one of those
+            // instead of the video's own original-language track whenever a dub happened to be
+            // encoded at a higher bitrate. A video with no alternate tracks tags everything (or
+            // nothing) ORIGINAL, so this filter is a no-op there.
+            val audioStreams = info.audioStreams.filter { !it.url.isNullOrBlank() }
+            val original = audioStreams.filter { it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL }
+            val bestAudio = (original.ifEmpty { audioStreams })
                 .maxByOrNull { it.averageBitrate }
                 ?.let {
                     MediaOption(

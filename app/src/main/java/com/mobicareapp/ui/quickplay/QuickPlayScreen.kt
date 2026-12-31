@@ -63,6 +63,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -491,7 +492,24 @@ private fun StreamingPlayer(
 
         var hasSeekedToResume = false
 
-        ExoPlayer.Builder(context).build().apply {
+        // googlevideo.com throttles a single long-lived connection down toward real-time
+        // playback speed after an initial fast burst (the same CDN behavior HighQualityMuxDownloader
+        // and DownloadService already work around for downloads, by re-requesting in ranged
+        // chunks — not an option here since ExoPlayer owns the HTTP reads). A plain
+        // DefaultLoadControl only tries to hold ~15-50s buffered, so once the throttle settles in
+        // near the video's own bitrate, small dips below it show up immediately as a stall. Letting
+        // ExoPlayer grab a much bigger buffer (up to 3 minutes) during that initial fast burst gives
+        // it room to draw down through later dips instead of rebuffering on every one.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                30_000, // minBufferMs: keep buffering (don't start playing) until this much is in
+                180_000, // maxBufferMs: how much the fast initial burst is allowed to stockpile
+                1_500, // bufferForPlaybackMs: start playback this soon the first time
+                5_000 // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
+        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
             // Without this, this screen's playback and the app's own background audio player
             // (Library's queue, which already does request audio focus) run at the same time with
             // neither aware of the other — two or three overlapping, out-of-sync tracks is exactly

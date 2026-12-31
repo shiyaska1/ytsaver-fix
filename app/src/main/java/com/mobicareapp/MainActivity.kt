@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -262,24 +260,9 @@ private fun AppRoot(activity: FragmentActivity) {
     // being torn down and rebuilt when the player/browser destinations are pushed on top of it —
     // otherwise it always reset to tab 0 on the way back, regardless of which tab was open before
     // a video was opened.
-    // The notepad is the home screen: start on the tab that holds it, so no other screen flashes first.
-    var selectedTab by remember { mutableStateOf(if (HandwritingStartup.isRequested() && PendingQuickRecordAction.pending.value == null) 2 else 0) }
-    // A shortcut tap (long-press the app icon → "Record Audio"/"Record Video") sets this before
-    // this composition even starts — jump straight to the Record tab so RecordScreen's own
-    // LaunchedEffect can see it and start recording immediately, no extra taps needed.
-    val pendingQuickAction by PendingQuickRecordAction.pending.collectAsState()
-    LaunchedEffect(pendingQuickAction) {
-        if (pendingQuickAction != null) selectedTab = 3
-    }
-    // Handwriting notepad as the start-up screen: it lives in the Scan tab, which opens it as soon as it appears.
-    val handwritingRequests by HandwritingStartup.requestCount.collectAsState()
-    LaunchedEffect(handwritingRequests) {
-        if (HandwritingStartup.isRequested() && PendingQuickRecordAction.pending.value == null) {
-            // Back to the main screen first, in case the player or browser is on top (e.g. a share arrives while one is open).
-            navController.popBackStack("main", false)
-            selectedTab = 2
-        }
-    }
+    // Scan/Record are no longer tabs on the bottom bar (see MainScaffold) — this app opens on
+    // YouTube Downloader now, not the old notepad start-up screen.
+    var selectedTab by remember { mutableStateOf(0) }
     // A link shared here from another app (YouTube's own "Share" button, a browser's "Share
     // link") jumps straight to watching it — skips the paste box and quality dialog entirely.
     val pendingQuickPlayUrl by PendingQuickPlayUrl.pending.collectAsState()
@@ -365,14 +348,18 @@ private fun MainScaffold(
     onOpenBrowser: (String?) -> Unit,
     onOpenQuickPlay: (url: String, resumePositionMs: Long) -> Unit
 ) {
+    // Scan and Record used to be tabs here too — removed per the owner's request to keep this
+    // app to just the two things it's actually used for, YouTube Downloader and Library. Their
+    // screens/services are untouched (still reachable from Keyboard's own shortcuts/widgets, if
+    // any point at them directly), just no longer on this bottom bar.
     Scaffold(
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { onTabSelected(0) },
-                    icon = { Icon(Icons.Default.Add, contentDescription = "Save") },
-                    label = { Text("Save") }
+                    icon = { Icon(Icons.Default.Add, contentDescription = "YouTube Downloader") },
+                    label = { Text("YouTube Downloader") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
@@ -380,27 +367,13 @@ private fun MainScaffold(
                     icon = { Icon(Icons.Default.List, contentDescription = "Library") },
                     label = { Text("Library") }
                 )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { onTabSelected(2) },
-                    icon = { Icon(Icons.Default.DocumentScanner, contentDescription = "Scan") },
-                    label = { Text("Scan") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { onTabSelected(3) },
-                    icon = { Icon(Icons.Default.FiberManualRecord, contentDescription = "Record") },
-                    label = { Text("Record") }
-                )
             }
         }
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
                 0 -> HomeScreen(onOpenBrowser = onOpenBrowser)
-                1 -> LibraryScreen(onOpenVideo = onOpenVideo, onOpenQuickPlay = onOpenQuickPlay)
-                2 -> ScanScreen()
-                else -> RecordScreen()
+                else -> LibraryScreen(onOpenVideo = onOpenVideo, onOpenQuickPlay = onOpenQuickPlay)
             }
         }
     }
