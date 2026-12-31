@@ -4,7 +4,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** A link to open in [com.mobicareapp.ui.quickplay.QuickPlayScreen], and where to resume it from (0 for a fresh share). */
-data class QuickPlayRequest(val url: String, val resumePositionMs: Long = 0)
+data class QuickPlayRequest(
+    val url: String,
+    val resumePositionMs: Long = 0,
+    // Not used for anything but forcing every request to compare unequal to the last one — a
+    // Watch Later tap for the exact same video at the exact same saved position (the common
+    // case, since the position only changes when explicitly re-saved) would otherwise build an
+    // identical QuickPlayRequest to one already sitting in [PendingQuickPlayUrl], and
+    // MutableStateFlow skips emitting a value that equals the current one. If the screen for
+    // that earlier request had been left (system back, not the in-app Close button) without
+    // consuming it, the identical new request silently produced no emission at all — tapping
+    // Watch Later just did nothing, with no error to explain why.
+    private val requestId: Long = System.nanoTime()
+)
 
 /**
  * Set by MainActivity when a link is shared to this app from another app's Share menu (YouTube's
