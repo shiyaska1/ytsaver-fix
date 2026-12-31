@@ -6,6 +6,7 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import kotlin.math.min
 
 /**
@@ -38,6 +39,17 @@ class ChunkedHttpDataSource(
     private var knownTotalLength: Long = C.LENGTH_UNSET.toLong()
     private var opened = false
 
+    // Set once a chunk request past byte 0 doesn't come back 206 Partial Content — the server
+    // doesn't honor Range at all and just resent the whole file from the start every time
+    // (DefaultHttpDataSource quietly discards the leading bytes so what we read is still
+    // correctly positioned, so this isn't a correctness problem). The problem is cost: every
+    // further scheduled re-chunk would have to re-download-and-discard an ever-growing prefix
+    // just to reach where the last one left off, making playback progressively SLOWER the deeper
+    // into the file it gets — on a slow link that shows up as "plays fine for a bit, then
+    // buffers and never recovers." Once detected, stop re-chunking and drain the one connection
+    // already open for the rest of the file instead, same as an unchunked data source would.
+    private var rangesUnsupported = false
+
     override fun open(dataSpec: DataSpec): Long {
         this.dataSpec = dataSpec
         position = dataSpec.position
@@ -57,13 +69,14 @@ class ChunkedHttpDataSource(
     private fun openNextChunk() {
         current?.close()
         val spec = dataSpec!!
+        val requestedOffset = position - spec.position
         val remainingKnown = if (knownTotalLength != C.LENGTH_UNSET.toLong()) {
             knownTotalLength - position
         } else {
             null
         }
         val wanted = if (remainingKnown != null) min(CHUNK_SIZE, remainingKnown) else CHUNK_SIZE
-        val chunkSpec = spec.subrange(position - spec.position, wanted)
+        val chunkSpec = spec.subrange(requestedOffset, wanted)
         val sub = upstreamFactory.createDataSource()
         val available = sub.open(chunkSpec)
         current = sub
@@ -71,7 +84,14 @@ class ChunkedHttpDataSource(
             val total = contentRangeTotal(sub)
             if (total != null) knownTotalLength = total
         }
-        bytesRemainingInChunk = if (available != C.LENGTH_UNSET.toLong()) available else wanted
+        if (requestedOffset > 0 && (sub as? HttpDataSource)?.responseCode != 206) {
+            rangesUnsupported = true
+        }
+        bytesRemainingInChunk = when {
+            rangesUnsupported -> Long.MAX_VALUE
+            available != C.LENGTH_UNSET.toLong() -> available
+            else -> wanted
+        }
     }
 
     private fun contentRangeTotal(source: DataSource): Long? {
