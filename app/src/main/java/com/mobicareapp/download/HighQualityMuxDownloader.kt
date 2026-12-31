@@ -44,11 +44,23 @@ object HighQualityMuxDownloader {
             val baseName = sanitizeFileName(caption)
             val outFile = uniqueFile(dir, baseName, "mp4")
 
-            val session = FFmpegKit.execute(
-                "-y ${headerArgs(videoOption)}-i \"${videoOption.streamUrl}\" " +
-                    "${headerArgs(audioOption)}-i \"${audioOption.streamUrl}\" " +
-                    "-map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -movflags +faststart \"${outFile.absolutePath}\""
-            )
+            // executeWithArguments (an array, not one command string) on purpose: FFmpegKit's
+            // single-string execute() re-tokenizes that string itself, and a googlevideo.com URL
+            // is 1-3k characters of query string plus the -headers value carries real embedded
+            // CR/LF between header lines - both are exactly the kind of content a hand-rolled
+            // command-line splitter mis-splits on. That's what "Protocol not found" on the full
+            // URL turned out to be: the tokenizer, not ffmpeg itself, was cutting the -i argument
+            // apart. Passing each argument as its own array element removes that re-parsing step.
+            val args = buildList {
+                add("-y")
+                addAll(headerArgs(videoOption))
+                add("-i"); add(videoOption.streamUrl)
+                addAll(headerArgs(audioOption))
+                add("-i"); add(audioOption.streamUrl)
+                addAll(listOf("-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart"))
+                add(outFile.absolutePath)
+            }
+            val session = FFmpegKit.executeWithArguments(args.toTypedArray())
             if (!ReturnCode.isSuccess(session.returnCode)) {
                 outFile.delete()
                 throw IOException(ffmpegErrorDetail(session))
@@ -75,19 +87,19 @@ object HighQualityMuxDownloader {
         }
     }
 
-    /** Trailing space included when non-empty, so it can be spliced straight before the `-i`.
+    /** Returns the ["-headers", "value"] pair to splice into the argument list before an `-i`.
      * A User-Agent is always sent: ffmpeg's own HTTP client otherwise identifies itself as
      * "Lavf/..." on every request, and googlevideo.com's CDN rejects that (403) on these
      * video-only/audio-only DASH URLs even though the same URL works fine from a browser —
      * the same reason [BROWSER_USER_AGENT] is already forced for every other HTTP path in this
      * app (see its own doc comment). Referer/Cookie are added on top where a source needs them. */
-    private fun headerArgs(option: MediaOption): String {
+    private fun headerArgs(option: MediaOption): List<String> {
         val headerLines = buildString {
             append("User-Agent: $BROWSER_USER_AGENT\r\n")
             if (!option.referer.isNullOrBlank()) append("Referer: ${option.referer}\r\n")
             if (!option.cookie.isNullOrBlank()) append("Cookie: ${option.cookie}\r\n")
         }
-        return "-headers \"$headerLines\" "
+        return listOf("-headers", headerLines)
     }
 
     private fun sanitizeFileName(name: String): String {
