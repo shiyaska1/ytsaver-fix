@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 
 /**
@@ -43,6 +44,9 @@ object HighQualityMuxDownloader {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+
+    private const val PROBE_BYTES = 256L * 1024
+    private const val CHUNK_SIZE_BYTES = 5L * 1024 * 1024
 
     suspend fun downloadAndMux(
         context: Context,
@@ -105,17 +109,50 @@ object HighQualityMuxDownloader {
         }
     }
 
-    /** A plain sequential GET — these DASH streams are fetched once each, not resumed/chunked like [DownloadService]'s own parallel-range path, so there's no need for that complexity here. */
+    /**
+     * A single plain GET here looked like it had just hung with no error at all: googlevideo.com
+     * throttles one long-lived connection down toward real-time playback speed after an initial
+     * burst (the same CDN behavior [DownloadService]'s own normal-quality path already works
+     * around with ranged parallel chunks, and the reason yt-dlp/NewPipe do the same) — a karaoke
+     * video's video-only stream at that point crawls for many minutes instead of erroring out, so
+     * "Merging…" just sat there. Re-requesting in ranged chunks (a fresh connection each time)
+     * resets that throttle window the same way.
+     */
     private fun fetchToFile(option: MediaOption, target: File) {
-        val requestBuilder = Request.Builder().url(option.streamUrl).header("User-Agent", BROWSER_USER_AGENT)
-        if (!option.referer.isNullOrBlank()) requestBuilder.header("Referer", option.referer)
-        if (!option.cookie.isNullOrBlank()) requestBuilder.header("Cookie", option.cookie)
+        fun request(range: LongRange?) = Request.Builder().url(option.streamUrl)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .apply {
+                if (range != null) header("Range", "bytes=${range.first}-${range.last}")
+                if (!option.referer.isNullOrBlank()) header("Referer", option.referer)
+                if (!option.cookie.isNullOrBlank()) header("Cookie", option.cookie)
+            }.build()
 
-        client.newCall(requestBuilder.build()).execute().use { response ->
+        val probe = request(0L until PROBE_BYTES)
+        client.newCall(probe).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Server returned ${response.code} fetching ${option.label}")
             val body = response.body ?: throw IOException("Empty response fetching ${option.label}")
-            target.outputStream().use { out ->
-                body.byteStream().use { input -> input.copyTo(out) }
+
+            if (response.code == 206) {
+                val totalBytes = response.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                    ?: throw IOException("Server didn't report a size for ${option.label}")
+                RandomAccessFile(target, "rw").use { raf ->
+                    val probed = body.bytes()
+                    raf.write(probed)
+                    var offset = probed.size.toLong()
+                    while (offset < totalBytes) {
+                        val end = minOf(offset + CHUNK_SIZE_BYTES - 1, totalBytes - 1)
+                        client.newCall(request(offset..end)).execute().use { chunkResponse ->
+                            if (!chunkResponse.isSuccessful) throw IOException("Server returned ${chunkResponse.code} fetching ${option.label}")
+                            val chunkBody = chunkResponse.body ?: throw IOException("Empty response fetching ${option.label}")
+                            raf.seek(offset)
+                            raf.write(chunkBody.bytes())
+                        }
+                        offset = end + 1
+                    }
+                }
+            } else {
+                // Server ignored the Range header (200, whole body from byte 0) - nothing to chunk against, just stream it.
+                target.outputStream().use { out -> body.byteStream().use { input -> input.copyTo(out) } }
             }
         }
         if (target.length() <= 0L) throw IOException("Downloaded ${option.label} stream was empty")
