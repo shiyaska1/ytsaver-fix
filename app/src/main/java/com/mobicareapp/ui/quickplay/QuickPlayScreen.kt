@@ -135,6 +135,14 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     // Every video tapped from the "Up next" row pushes the one being left here, so there's a way
     // back to it (and from there, further back) instead of being stuck on whatever's playing now.
     val backStack = remember(rawUrl) { mutableStateListOf<String>() }
+    // "Complete the playlist, one by one" meant one FIXED list, not a new one every time: reading
+    // whatever related list the newly-playing video came with (YoutubeStreamFetcher fetches a
+    // fresh one per video) made the very first auto-advance already jump onto a different
+    // playlist, since the next video's own related videos are rarely the same set as the first
+    // video's. Captured once, from the first video actually shared in, and consumed one at a time;
+    // only once the whole thing is used up does a fresh chain start from whatever's playing then.
+    val playlistQueue = remember(rawUrl) { mutableStateListOf<RelatedVideo>() }
+    var playlistIndex by remember(rawUrl) { mutableStateOf(0) }
     var state by remember(currentUrl) { mutableStateOf<QuickPlayState>(QuickPlayState.Loading) }
     var saveTicked by remember(currentUrl) { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
@@ -202,6 +210,10 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
             },
             onFailure = { e -> QuickPlayState.Error(e.message ?: "Couldn't read that link.") }
         )
+        val ready = state as? QuickPlayState.Ready
+        if (ready != null && currentUrl == rawUrl && playlistQueue.isEmpty()) {
+            playlistQueue.addAll(ready.stream.relatedVideos)
+        }
     }
 
     fun stopAnySave() {
@@ -232,14 +244,24 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         currentUrl = url
     }
 
-    // "Play one by one, automatically" - once a video finishes, start the next one in the same
-    // "Up next" list shown below the player instead of just sitting on a finished/frozen frame.
-    // Re-used WatchLater's own currentUrl!=backStack-top plumbing rather than a separate queue:
-    // this IS the playlist already on screen, just advanced for the user instead of waiting for a tap.
+    // "Play one by one, automatically" - once a video finishes, move to the next not-yet-played
+    // item of the FIXED playlist captured from the first shared video (see playlistQueue above),
+    // not a freshly-fetched related list for whatever just finished. Only once that whole list is
+    // used up does a new chain start, from the last video's own related videos.
     fun playNextInQueue() {
+        if (playlistIndex < playlistQueue.size) {
+            val next = playlistQueue[playlistIndex]
+            playlistIndex++
+            playRelated(next.url)
+            return
+        }
         val ready = state as? QuickPlayState.Ready ?: return
-        val next = ready.stream.relatedVideos.firstOrNull() ?: return
-        playRelated(next.url)
+        val fresh = ready.stream.relatedVideos
+        if (fresh.isEmpty()) return
+        playlistQueue.clear()
+        playlistQueue.addAll(fresh)
+        playlistIndex = 1
+        playRelated(fresh.first().url)
     }
 
     fun goBack() {
@@ -506,7 +528,22 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                         }
                     }
 
-                    if (s.stream.relatedVideos.isNotEmpty()) {
+                    // Shows what's left of the FIXED playlist (captured once from the first shared
+                    // video), not this particular video's own related list - so it reads as one
+                    // playlist actually being worked through, not a new strip every time.
+                    val upNext = playlistQueue.drop(playlistIndex)
+                    if (upNext.isNotEmpty()) {
+                        UpNextRow(
+                            related = upNext,
+                            onSelect = { tapped ->
+                                val tappedIndex = playlistQueue.indexOf(tapped)
+                                if (tappedIndex >= 0) playlistIndex = tappedIndex + 1
+                                playRelated(tapped.url)
+                            }
+                        )
+                    } else if (s.stream.relatedVideos.isNotEmpty()) {
+                        // The captured playlist is used up - same row, now drawing from this video's
+                        // own related list, the same "start a new chain" fallback playNextInQueue uses.
                         UpNextRow(related = s.stream.relatedVideos, onSelect = { playRelated(it.url) })
                     }
                 }
