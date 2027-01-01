@@ -245,6 +245,25 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     // closing Watch outright once there's nothing left to step back to.
     BackHandler(enabled = backStack.isNotEmpty()) { goBack() }
 
+    // googlevideo.com's signed stream URLs can stop working partway through playback - most
+    // often the phone's mobile-network IP changing mid-session (routine on LTE/5G NAT pools),
+    // which invalidates a URL that was only ever valid for the IP that first requested it: a
+    // real video starts playing fine, then ERROR_CODE_IO_BAD_HTTP_STATUS (403) a few seconds to
+    // a minute in, and every later tap of Play just retries that same now-dead URL and fails
+    // again immediately. Retrying the same URL can never work once this has happened - the only
+    // fix is asking YouTube for a fresh one and resuming where it left off. Capped at 2 automatic
+    // attempts per video so a genuinely persistent failure still reaches the user instead of
+    // silently retrying forever.
+    var httpErrorRetryCount by remember(currentUrl) { mutableStateOf(0) }
+    var midStreamResumePositionMs by remember(currentUrl) { mutableStateOf(0L) }
+    fun handleStreamUrlExpired(positionMs: Long): Boolean {
+        if (httpErrorRetryCount >= 2) return false
+        httpErrorRetryCount++
+        midStreamResumePositionMs = positionMs
+        retryTrigger++
+        return true
+    }
+
     // The saved resume point only makes sense for the link Watch was actually opened on — once
     // "Up next" swaps to a different video, it starts from the beginning like any other tap would.
     val effectiveResumePositionMs = when {
@@ -271,25 +290,6 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         } else {
             QuickPlayState.Error("This video's decoder failed to initialize at every available quality.")
         }
-    }
-
-    // googlevideo.com's signed stream URLs can stop working partway through playback - most
-    // often the phone's mobile-network IP changing mid-session (routine on LTE/5G NAT pools),
-    // which invalidates a URL that was only ever valid for the IP that first requested it: a
-    // real video starts playing fine, then ERROR_CODE_IO_BAD_HTTP_STATUS (403) a few seconds to
-    // a minute in, and every later tap of Play just retries that same now-dead URL and fails
-    // again immediately. Retrying the same URL can never work once this has happened - the only
-    // fix is asking YouTube for a fresh one and resuming where it left off. Capped at 2 automatic
-    // attempts per video so a genuinely persistent failure still reaches the user instead of
-    // silently retrying forever.
-    var httpErrorRetryCount by remember(currentUrl) { mutableStateOf(0) }
-    var midStreamResumePositionMs by remember(currentUrl) { mutableStateOf(0L) }
-    fun handleStreamUrlExpired(positionMs: Long): Boolean {
-        if (httpErrorRetryCount >= 2) return false
-        httpErrorRetryCount++
-        midStreamResumePositionMs = positionMs
-        retryTrigger++
-        return true
     }
 
     // YouTube occasionally decides an IP looks like a bot and demands a signed-in session before
