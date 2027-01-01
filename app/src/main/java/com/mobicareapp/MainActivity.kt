@@ -372,7 +372,7 @@ private fun MainScaffold(
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
             when (selectedTab) {
-                0 -> HomeScreen(onOpenBrowser = onOpenBrowser)
+                0 -> HomeScreen(onOpenBrowser = onOpenBrowser, onOpenQuickPlay = onOpenQuickPlay)
                 else -> LibraryScreen(onOpenVideo = onOpenVideo, onOpenQuickPlay = onOpenQuickPlay)
             }
         }

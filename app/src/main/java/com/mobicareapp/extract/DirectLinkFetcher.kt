@@ -60,7 +60,10 @@ object DirectLinkFetcher {
                 fileExtension = extensionFromUrlOrType(url, contentType),
                 mimeType = contentType,
                 label = if (isAudio) "Audio" else "Video",
-                cookie = cookie
+                cookie = cookie,
+                // Same fix as GenericVideoFetcher's own isHls - a pasted .m3u8 link is a text
+                // playlist, not a container any of ExoPlayer's ordinary extractors can sniff.
+                isHls = contentType == "application/vnd.apple.mpegurl" || contentType == "application/x-mpegurl"
             )
 
             FetchedStream(

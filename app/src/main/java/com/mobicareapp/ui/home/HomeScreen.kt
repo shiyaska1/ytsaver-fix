@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,7 +48,15 @@ import com.mobicareapp.extract.MediaOption
 import com.mobicareapp.ui.browser.SignInWebViewDialog
 
 @Composable
-fun HomeScreen(viewModel: HomeViewModel = viewModel(), onOpenBrowser: (String?) -> Unit = {}) {
+fun HomeScreen(
+    viewModel: HomeViewModel = viewModel(),
+    onOpenBrowser: (String?) -> Unit = {},
+    // Lets the same paste box play a link straight away, without saving it first - the only way
+    // to do that before this was sharing the link in from another app (YouTube's own Share
+    // button, a browser's Share menu), which meant leaving this app and coming back just to watch
+    // something already sitting in the address box.
+    onOpenQuickPlay: (url: String, resumePositionMs: Long) -> Unit = { _, _ -> }
+) {
     val state by viewModel.uiState.collectAsState()
     val progress by viewModel.downloadProgress.collectAsState()
     val queuedDownloads by viewModel.queuedDownloads.collectAsState()
@@ -75,6 +84,12 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel(), onOpenBrowser: (String?) 
                 )
                 IconButton(onClick = viewModel::addToQueue) {
                     Icon(Icons.Default.Add, contentDescription = "Add to queue")
+                }
+                IconButton(
+                    onClick = { onOpenQuickPlay(state.urlText.trim(), 0L) },
+                    enabled = state.urlText.isNotBlank()
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = "Play now")
                 }
             }
 

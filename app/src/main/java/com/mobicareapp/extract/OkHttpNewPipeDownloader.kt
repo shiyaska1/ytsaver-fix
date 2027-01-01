@@ -99,7 +99,13 @@ class OkHttpNewPipeDownloader private constructor() : Downloader() {
 
     private fun isYoutubeHost(url: String): Boolean {
         val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return false
-        return host.endsWith("youtube.com") || host.endsWith("googlevideo.com") || host == "youtu.be"
+        // The actual player/metadata call StreamInfo.getInfo() makes (the one LOGIN_REQUIRED
+        // comes from) can land on youtubei.googleapis.com rather than www.youtube.com - signing
+        // in kept failing the same way even after the Cookie+SAPISIDHASH fix above because that
+        // host was never matched here, so neither header was ever attached to the one request
+        // that actually needed them.
+        return host.endsWith("youtube.com") || host.endsWith("googlevideo.com") || host == "youtu.be" ||
+            host == "youtubei.googleapis.com"
     }
 
     companion object {

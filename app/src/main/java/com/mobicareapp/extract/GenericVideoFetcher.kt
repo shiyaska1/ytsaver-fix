@@ -96,7 +96,13 @@ object GenericVideoFetcher {
                 mimeType = mimeType,
                 label = "Video",
                 referer = url,
-                cookie = pageCookie ?: runCatching { CookieManager.getInstance().getCookie(resolvedStreamUrl) }.getOrNull()
+                cookie = pageCookie ?: runCatching { CookieManager.getInstance().getCookie(resolvedStreamUrl) }.getOrNull(),
+                // An .m3u8 URL is a text playlist, not any kind of container ExoPlayer's ordinary
+                // extractors (Mp4/Flv/Flac/Wav/...) can sniff - fed through the same path as a
+                // plain video file, it failed every one of them with
+                // ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED instead of playing. Needs Media3's own
+                // HlsMediaSource, the same as YoutubeStreamFetcher's live-stream option.
+                isHls = extension == "m3u8"
             )
 
             FetchedStream(
