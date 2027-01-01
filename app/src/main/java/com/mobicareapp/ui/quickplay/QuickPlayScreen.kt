@@ -186,7 +186,10 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                 when {
                     progressive != null -> QuickPlayState.Ready(stream, progressive, null)
                     stream.videoOptions.isNotEmpty() && stream.audioOption != null ->
-                        QuickPlayState.Ready(stream, stream.videoOptions.first(), stream.audioOption)
+                        // Not just the highest resolution on offer — see DecoderCapability's own
+                        // comment for the real device crash (a 4K VP9 stream this phone's
+                        // hardware decoder outright refused to initialize) that this guards.
+                        QuickPlayState.Ready(stream, DecoderCapability.pickSupported(stream.videoOptions), stream.audioOption)
                     else -> QuickPlayState.Error("Couldn't find a playable video for that link.")
                 }
             },
@@ -239,6 +242,26 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     // "Up next" swaps to a different video, it starts from the beginning like any other tap would.
     val effectiveResumePositionMs = if (currentUrl == rawUrl) resumePositionMs else 0L
 
+    // The same device this was built for can hardware-decode this exact video at a lower
+    // resolution just fine — DecoderCapability's own pick was only ever a best guess from a
+    // resolution label and a container-type assumption, not a guarantee. Rather than leave the
+    // user on a dead "Playback stopped" screen when that guess was wrong, drop one quality level
+    // and try again automatically; only show the error once there is truly nothing lower left.
+    fun downgradeVideoQuality() {
+        val ready = state as? QuickPlayState.Ready ?: return
+        val currentIndex = ready.stream.videoOptions.indexOf(ready.videoOption)
+        val lower = if (currentIndex in ready.stream.videoOptions.indices) {
+            ready.stream.videoOptions.drop(currentIndex + 1).firstOrNull()
+        } else {
+            null
+        }
+        state = if (lower != null) {
+            QuickPlayState.Ready(ready.stream, lower, if (lower.needsAudioMux) ready.stream.audioOption else null)
+        } else {
+            QuickPlayState.Error("This video's decoder failed to initialize at every available quality.")
+        }
+    }
+
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     if (isLandscape) {
@@ -256,7 +279,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                             audioOption = s.audioOption,
                             resumePositionMs = effectiveResumePositionMs,
                             fillAvailableSpace = true,
-                            onPlayerReady = { player = it }
+                            onPlayerReady = { player = it },
+                            onDecoderInitFailed = { downgradeVideoQuality() }
                         )
                     }
                 }
@@ -321,7 +345,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                         videoOption = s.videoOption,
                         audioOption = s.audioOption,
                         resumePositionMs = effectiveResumePositionMs,
-                        onPlayerReady = { player = it }
+                        onPlayerReady = { player = it },
+                        onDecoderInitFailed = { downgradeVideoQuality() }
                     )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -488,7 +513,8 @@ private fun StreamingPlayer(
     audioOption: MediaOption?,
     resumePositionMs: Long,
     fillAvailableSpace: Boolean = false,
-    onPlayerReady: (ExoPlayer) -> Unit
+    onPlayerReady: (ExoPlayer) -> Unit,
+    onDecoderInitFailed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     // 16:9 until the real video's own dimensions are known (onVideoSizeChanged, below) — a fixed
@@ -588,7 +614,11 @@ private fun StreamingPlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    playerErrorMessage = error.errorCodeName + ": " + (error.cause?.message ?: error.message ?: "unknown")
+                    if (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) {
+                        onDecoderInitFailed()
+                    } else {
+                        playerErrorMessage = error.errorCodeName + ": " + (error.cause?.message ?: error.message ?: "unknown")
+                    }
                 }
             })
             setMediaSource(mediaSource)
