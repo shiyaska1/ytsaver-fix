@@ -247,7 +247,11 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
 
     // The saved resume point only makes sense for the link Watch was actually opened on — once
     // "Up next" swaps to a different video, it starts from the beginning like any other tap would.
-    val effectiveResumePositionMs = if (currentUrl == rawUrl) resumePositionMs else 0L
+    val effectiveResumePositionMs = when {
+        midStreamResumePositionMs > 0 -> midStreamResumePositionMs
+        currentUrl == rawUrl -> resumePositionMs
+        else -> 0L
+    }
 
     // The same device this was built for can hardware-decode this exact video at a lower
     // resolution just fine — DecoderCapability's own pick was only ever a best guess from a
@@ -267,6 +271,25 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         } else {
             QuickPlayState.Error("This video's decoder failed to initialize at every available quality.")
         }
+    }
+
+    // googlevideo.com's signed stream URLs can stop working partway through playback - most
+    // often the phone's mobile-network IP changing mid-session (routine on LTE/5G NAT pools),
+    // which invalidates a URL that was only ever valid for the IP that first requested it: a
+    // real video starts playing fine, then ERROR_CODE_IO_BAD_HTTP_STATUS (403) a few seconds to
+    // a minute in, and every later tap of Play just retries that same now-dead URL and fails
+    // again immediately. Retrying the same URL can never work once this has happened - the only
+    // fix is asking YouTube for a fresh one and resuming where it left off. Capped at 2 automatic
+    // attempts per video so a genuinely persistent failure still reaches the user instead of
+    // silently retrying forever.
+    var httpErrorRetryCount by remember(currentUrl) { mutableStateOf(0) }
+    var midStreamResumePositionMs by remember(currentUrl) { mutableStateOf(0L) }
+    fun handleStreamUrlExpired(positionMs: Long): Boolean {
+        if (httpErrorRetryCount >= 2) return false
+        httpErrorRetryCount++
+        midStreamResumePositionMs = positionMs
+        retryTrigger++
+        return true
     }
 
     // YouTube occasionally decides an IP looks like a bot and demands a signed-in session before
@@ -302,7 +325,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                             resumePositionMs = effectiveResumePositionMs,
                             fillAvailableSpace = true,
                             onPlayerReady = { player = it },
-                            onDecoderInitFailed = { downgradeVideoQuality() }
+                            onDecoderInitFailed = { downgradeVideoQuality() },
+                            onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) }
                         )
                     }
                 }
@@ -377,7 +401,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                         audioOption = s.audioOption,
                         resumePositionMs = effectiveResumePositionMs,
                         onPlayerReady = { player = it },
-                        onDecoderInitFailed = { downgradeVideoQuality() }
+                        onDecoderInitFailed = { downgradeVideoQuality() },
+                        onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) }
                     )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -551,7 +576,13 @@ private fun StreamingPlayer(
     resumePositionMs: Long,
     fillAvailableSpace: Boolean = false,
     onPlayerReady: (ExoPlayer) -> Unit,
-    onDecoderInitFailed: () -> Unit = {}
+    onDecoderInitFailed: () -> Unit = {},
+    // Called on an HTTP-status playback failure (a googlevideo.com signed URL gone bad mid-
+    // stream, most often a mobile-network IP change) with the position to resume from; returns
+    // true when the caller has scheduled a fresh-URL refetch+resume (no visible error needed
+    // here), false once its own retry budget is used up (then this falls back to showing the
+    // error message like any other playback failure).
+    onStreamUrlExpired: (Long) -> Boolean = { false }
 ) {
     val context = LocalContext.current
     // 16:9 until the real video's own dimensions are known (onVideoSizeChanged, below) — a fixed
@@ -619,7 +650,8 @@ private fun StreamingPlayer(
             )
             .build()
 
-        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
+        val exoPlayer = ExoPlayer.Builder(context).setLoadControl(loadControl).build()
+        exoPlayer.apply {
             // Without this, this screen's playback and the app's own background audio player
             // (Library's queue, which already does request audio focus) run at the same time with
             // neither aware of the other — two or three overlapping, out-of-sync tracks is exactly
@@ -651,10 +683,13 @@ private fun StreamingPlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) {
-                        onDecoderInitFailed()
-                    } else {
-                        playerErrorMessage = error.errorCodeName + ": " + (error.cause?.message ?: error.message ?: "unknown")
+                    when {
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ->
+                            onDecoderInitFailed()
+                        error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS &&
+                            onStreamUrlExpired(exoPlayer.currentPosition) -> Unit
+                        else ->
+                            playerErrorMessage = error.errorCodeName + ": " + (error.cause?.message ?: error.message ?: "unknown")
                     }
                 }
             })
