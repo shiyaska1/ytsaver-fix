@@ -232,6 +232,16 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         currentUrl = url
     }
 
+    // "Play one by one, automatically" - once a video finishes, start the next one in the same
+    // "Up next" list shown below the player instead of just sitting on a finished/frozen frame.
+    // Re-used WatchLater's own currentUrl!=backStack-top plumbing rather than a separate queue:
+    // this IS the playlist already on screen, just advanced for the user instead of waiting for a tap.
+    fun playNextInQueue() {
+        val ready = state as? QuickPlayState.Ready ?: return
+        val next = ready.stream.relatedVideos.firstOrNull() ?: return
+        playRelated(next.url)
+    }
+
     fun goBack() {
         val previous = backStack.removeLastOrNull() ?: return
         stopAnySave()
@@ -326,7 +336,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                             fillAvailableSpace = true,
                             onPlayerReady = { player = it },
                             onDecoderInitFailed = { downgradeVideoQuality() },
-                            onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) }
+                            onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) },
+                            onEnded = { playNextInQueue() }
                         )
                     }
                 }
@@ -402,7 +413,8 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                         resumePositionMs = effectiveResumePositionMs,
                         onPlayerReady = { player = it },
                         onDecoderInitFailed = { downgradeVideoQuality() },
-                        onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) }
+                        onStreamUrlExpired = { pos -> handleStreamUrlExpired(pos) },
+                        onEnded = { playNextInQueue() }
                     )
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -582,7 +594,10 @@ private fun StreamingPlayer(
     // true when the caller has scheduled a fresh-URL refetch+resume (no visible error needed
     // here), false once its own retry budget is used up (then this falls back to showing the
     // error message like any other playback failure).
-    onStreamUrlExpired: (Long) -> Boolean = { false }
+    onStreamUrlExpired: (Long) -> Boolean = { false },
+    // STATE_ENDED only - never re-fires on a rebuffer/seek like STATE_READY does, so this can't
+    // double-advance.
+    onEnded: () -> Unit = {}
 ) {
     val context = LocalContext.current
     // 16:9 until the real video's own dimensions are known (onVideoSizeChanged, below) — a fixed
@@ -680,6 +695,7 @@ private fun StreamingPlayer(
                         seekTo(resumePositionMs)
                     }
                     if (playbackState != Player.STATE_IDLE) playerErrorMessage = null
+                    if (playbackState == Player.STATE_ENDED) onEnded()
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
