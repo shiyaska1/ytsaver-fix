@@ -38,6 +38,8 @@ class ChunkedHttpDataSource(
     // a CDN can answer with a hard 416 instead of clipping, unlike the mid-file case).
     private var knownTotalLength: Long = C.LENGTH_UNSET.toLong()
     private var opened = false
+    // True only until the very first chunk has been opened — see its use in openNextChunk().
+    private var isFirstChunk = true
 
     // Set once a chunk request past byte 0 doesn't come back 206 Partial Content — the server
     // doesn't honor Range at all and just resent the whole file from the start every time
@@ -84,7 +86,15 @@ class ChunkedHttpDataSource(
         } else {
             null
         }
-        val wanted = if (remainingKnown != null) min(CHUNK_SIZE, remainingKnown) else CHUNK_SIZE
+        // The very first request is a small PROBE, not a full-size chunk — the same fix already
+        // proven for downloads (HighQualityMuxDownloader.fetchToFile, after "Merging…" once hung
+        // forever with no error on a throttled connection): probe small, read the real total off
+        // this probe's own Content-Range, THEN start chunking at full size with that total
+        // already confirmed. Discovering the total only as a side effect of a full 6MB chunk left
+        // a real gap — on the one run where that parsing didn't land in time, a multi-hour video
+        // could get reported as only a few megabytes long (see open()'s own comment).
+        val sizeForThisChunk = if (isFirstChunk) PROBE_SIZE else CHUNK_SIZE
+        val wanted = if (remainingKnown != null) min(sizeForThisChunk, remainingKnown) else sizeForThisChunk
         val chunkSpec = spec.subrange(requestedOffset, wanted)
         val sub = upstreamFactory.createDataSource()
         val available = sub.open(chunkSpec)
@@ -93,9 +103,10 @@ class ChunkedHttpDataSource(
             val total = contentRangeTotal(sub)
             if (total != null) knownTotalLength = total
         }
-        if (requestedOffset > 0 && (sub as? HttpDataSource)?.responseCode != 206) {
+        if ((sub as? HttpDataSource)?.responseCode != 206) {
             rangesUnsupported = true
         }
+        isFirstChunk = false
         bytesRemainingInChunk = when {
             rangesUnsupported -> Long.MAX_VALUE
             available != C.LENGTH_UNSET.toLong() -> available
@@ -155,5 +166,6 @@ class ChunkedHttpDataSource(
 
     companion object {
         private const val CHUNK_SIZE = 6L * 1024 * 1024 // 6MB per connection
+        private const val PROBE_SIZE = 256L * 1024 // same probe size as HighQualityMuxDownloader's own fix
     }
 }
