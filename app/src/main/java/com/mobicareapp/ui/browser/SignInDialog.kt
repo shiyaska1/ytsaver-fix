@@ -3,6 +3,7 @@ package com.mobicareapp.ui.browser
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -44,9 +45,13 @@ fun SignInWebViewDialog(url: String, onDismiss: () -> Unit) {
         // (roughly wrap-content) instead of the full screen.
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+            // An opaque background here is load-bearing, not cosmetic — this dialog renders on
+            // top of whatever screen opened it (Watch's own TopAppBar included), and without one
+            // that screen's title bled straight through, overlapping this row's own text into an
+            // unreadable double-exposure.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onDismiss) {

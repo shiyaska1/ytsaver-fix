@@ -8,6 +8,7 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -50,7 +51,20 @@ class OkHttpNewPipeDownloader private constructor() : Downloader() {
         val hasOwnCookieHeader = request.headers().keys.any { it.equals("Cookie", ignoreCase = true) }
         if (!hasOwnCookieHeader && isYoutubeHost(request.url())) {
             val cookie = runCatching { CookieManager.getInstance().getCookie("https://www.youtube.com") }.getOrNull()
-            if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+            if (!cookie.isNullOrBlank()) {
+                builder.header("Cookie", cookie)
+                // The Cookie header alone isn't enough to make YouTube's own internal API
+                // (youtubei/v1/player — what StreamInfo.getInfo() actually calls, not a plain
+                // page fetch) treat the request as authenticated; a real browser also sends an
+                // Authorization: SAPISIDHASH header derived from the SAPISID cookie on every
+                // such call, and Google's server checks for exactly that, not just the cookie
+                // being present. Without it, a signed-in cookie silently gets read as if the
+                // request were still anonymous — which is why signing in changed nothing.
+                sapisidHashAuthorization(cookie)?.let { (auth, origin) ->
+                    builder.header("Authorization", auth)
+                    builder.header("X-Origin", origin)
+                }
+            }
         }
 
         client.newCall(builder.build()).execute().use { response ->
@@ -65,6 +79,22 @@ class OkHttpNewPipeDownloader private constructor() : Downloader() {
                 response.request.url.toString()
             )
         }
+    }
+
+    // Standard Google API "SAPISIDHASH" scheme (the same thing youtube.com's own JS does for
+    // every authenticated request from a signed-in tab): SHA1("<unix-seconds> <SAPISID> <origin>"),
+    // sent as "Authorization: SAPISIDHASH <unix-seconds>_<hexHash>" alongside an X-Origin header
+    // naming that same origin. Returns null when the cookie string has no SAPISID to hash (the
+    // sign-in didn't actually produce one, or this isn't a youtube.com cookie at all).
+    private fun sapisidHashAuthorization(cookie: String): Pair<String, String>? {
+        val sapisid = Regex("""(?:^|;\s*)(?:__Secure-3PAPISID|SAPISID)=([^;]+)""").find(cookie)
+            ?.groupValues?.get(1) ?: return null
+        val origin = "https://www.youtube.com"
+        val timestamp = System.currentTimeMillis() / 1000
+        val digest = MessageDigest.getInstance("SHA-1")
+            .digest("$timestamp $sapisid $origin".toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "SAPISIDHASH ${timestamp}_$hex" to origin
     }
 
     private fun isYoutubeHost(url: String): Boolean {
