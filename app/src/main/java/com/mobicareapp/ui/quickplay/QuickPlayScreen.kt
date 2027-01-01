@@ -72,6 +72,7 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -499,9 +500,15 @@ private fun buildMediaSource(context: Context, option: MediaOption): MediaSource
     val upstreamFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(BROWSER_USER_AGENT)
         .setDefaultRequestProperties(headers)
-    // See ChunkedHttpDataSource's own header comment: a plain DefaultHttpDataSource here would
-    // keep one connection open for the whole video, which googlevideo.com throttles down to
-    // real-time speed after its initial burst — the actual cause of the mid-playback stalls.
+    // A live broadcast's "video" is an ever-growing HLS manifest, not a fixed-size file —
+    // ChunkedHttpDataSource's whole premise (probe a real total length, re-chunk toward it) has
+    // no meaning here and is what made a live news channel sit on "Buffering…" forever: it was
+    // being handed to ProgressiveMediaSource like an on-demand file. HlsMediaSource is Media3's
+    // own purpose-built live-manifest player — no custom DataSource involved.
+    if (option.isHls) {
+        return HlsMediaSource.Factory(upstreamFactory)
+            .createMediaSource(MediaItem.fromUri(option.streamUrl))
+    }
     val dataSourceFactory = DataSource.Factory { ChunkedHttpDataSource(upstreamFactory) }
     return ProgressiveMediaSource.Factory(dataSourceFactory)
         .createMediaSource(MediaItem.fromUri(option.streamUrl))

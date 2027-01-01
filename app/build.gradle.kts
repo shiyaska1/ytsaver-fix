@@ -100,6 +100,10 @@ dependencies {
     // background-capable MediaSessionService so audio keeps playing when the
     // screen locks or the app is backgrounded.
     implementation("androidx.media3:media3-exoplayer:1.3.1")
+    // Live news/TV links (Asianet, 24 News, etc.) are YouTube live streams, not on-demand video —
+    // they only expose an HLS manifest, not a fixed-size file ChunkedHttpDataSource's ranged
+    // re-chunking could ever make sense of (see QuickPlayScreen's buildMediaSource).
+    implementation("androidx.media3:media3-exoplayer-hls:1.3.1")
     implementation("androidx.media3:media3-ui:1.3.1")
     implementation("androidx.media3:media3-session:1.3.1")
 

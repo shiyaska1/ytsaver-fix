@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.StreamType
 
 data class MediaOption(
     val streamUrl: String,
@@ -20,7 +21,12 @@ data class MediaOption(
     // True for a YouTube DASH video-only stream (no audio track of its own) — the resolutions
     // beyond what "progressive" (video+audio already combined) offers only exist this way.
     // Downloading one of these needs muxing with a separate audio stream via ffmpeg afterward.
-    val needsAudioMux: Boolean = false
+    val needsAudioMux: Boolean = false,
+    // A live stream's only playable source is its HLS manifest (an ever-growing playlist of
+    // short segments, not a fixed-size file) — ChunkedHttpDataSource's ranged re-chunking assumes
+    // a known, final length and has no business touching this; the player needs Media3's own
+    // HlsMediaSource instead. See buildMediaSource/YoutubeStreamFetcher's own comments.
+    val isHls: Boolean = false
 )
 
 data class RelatedVideo(
@@ -58,6 +64,42 @@ object YoutubeStreamFetcher {
         runCatching {
             val url = rawUrl.trim()
             val info = StreamInfo.getInfo(url)
+
+            // A live broadcast (news channels, sports, 24x7 streams) has no fixed-size video
+            // file at all — only a continuously-updated HLS manifest. info.videoStreams/
+            // videoOnlyStreams are meaningless here (empty, or stale VOD-style entries that
+            // can't actually be played start-to-finish), which is exactly why one of these used
+            // to sit on "Buffering…" forever: it was being fed through the same ranged-chunk
+            // on-demand path real video-on-demand uses, against a source that isn't one.
+            val liveTypes = setOf(StreamType.LIVE_STREAM, StreamType.AUDIO_LIVE_STREAM)
+            if (info.streamType in liveTypes && !info.hlsUrl.isNullOrBlank()) {
+                val liveOption = MediaOption(
+                    streamUrl = info.hlsUrl,
+                    fileExtension = "m3u8",
+                    mimeType = "application/vnd.apple.mpegurl",
+                    label = "Live",
+                    isHls = true
+                )
+                return@runCatching FetchedStream(
+                    title = info.name.ifBlank { "Untitled" },
+                    thumbnailUrl = info.thumbnails.maxByOrNull { it.height }?.url,
+                    durationSeconds = info.duration,
+                    sourceUrl = url,
+                    videoOptions = listOf(liveOption),
+                    audioOption = null,
+                    relatedVideos = info.relatedItems.orEmpty()
+                        .filterIsInstance<StreamInfoItem>()
+                        .filter { !it.url.isNullOrBlank() }
+                        .map {
+                            RelatedVideo(
+                                url = it.url,
+                                title = it.name.ifBlank { "Untitled" },
+                                thumbnailUrl = it.thumbnails.maxByOrNull { thumb -> thumb.height }?.url,
+                                durationSeconds = it.duration
+                            )
+                        }
+                )
+            }
 
             val progressive = info.videoStreams
                 .filter { !it.url.isNullOrBlank() }
