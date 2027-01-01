@@ -1,5 +1,6 @@
 package com.mobicareapp.extract
 
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.stream.AudioTrackType
@@ -64,6 +65,14 @@ object YoutubeStreamFetcher {
         runCatching {
             val url = rawUrl.trim()
             val info = StreamInfo.getInfo(url)
+            // Once OkHttpNewPipeDownloader signs in to fetch this video's metadata, the
+            // googlevideo.com URLs that response hands back are themselves tied to that signed-in
+            // session — ExoPlayer fetching them with no cookie at all (the previous behavior; a
+            // YouTube MediaOption never carried one) is exactly what surfaced as a 403 partway
+            // into playback once sign-in started actually working. null when never signed in, in
+            // which case this is a no-op exactly like before.
+            val youtubeCookie = runCatching { CookieManager.getInstance().getCookie("https://www.youtube.com") }
+                .getOrNull()?.takeIf { it.isNotBlank() }
 
             // A live broadcast (news channels, sports, 24x7 streams) has no fixed-size video
             // file at all — only a continuously-updated HLS manifest. info.videoStreams/
@@ -78,7 +87,8 @@ object YoutubeStreamFetcher {
                     fileExtension = "m3u8",
                     mimeType = "application/vnd.apple.mpegurl",
                     label = "Live",
-                    isHls = true
+                    isHls = true,
+                    cookie = youtubeCookie
                 )
                 return@runCatching FetchedStream(
                     title = info.name.ifBlank { "Untitled" },
@@ -103,10 +113,10 @@ object YoutubeStreamFetcher {
 
             val progressive = info.videoStreams
                 .filter { !it.url.isNullOrBlank() }
-                .map { toVideoOption(it.url!!, it.format?.suffix, it.format?.mimeType, it.resolution, needsAudioMux = false) }
+                .map { toVideoOption(it.url!!, it.format?.suffix, it.format?.mimeType, it.resolution, needsAudioMux = false, cookie = youtubeCookie) }
             val videoOnly = info.videoOnlyStreams
                 .filter { !it.url.isNullOrBlank() }
-                .map { toVideoOption(it.url!!, it.format?.suffix, it.format?.mimeType, it.resolution, needsAudioMux = true) }
+                .map { toVideoOption(it.url!!, it.format?.suffix, it.format?.mimeType, it.resolution, needsAudioMux = true, cookie = youtubeCookie) }
 
             // One entry per distinct resolution, highest first — preferring the progressive
             // stream at that resolution when both exist, since it needs no muxing afterward.
@@ -130,7 +140,8 @@ object YoutubeStreamFetcher {
                         streamUrl = it.url!!,
                         fileExtension = it.format?.suffix ?: "m4a",
                         mimeType = it.format?.mimeType ?: "audio/mp4",
-                        label = if (it.averageBitrate > 0) "${it.averageBitrate} kbps" else "Audio"
+                        label = if (it.averageBitrate > 0) "${it.averageBitrate} kbps" else "Audio",
+                        cookie = youtubeCookie
                     )
                 }
 
@@ -159,12 +170,13 @@ object YoutubeStreamFetcher {
         }
     }
 
-    private fun toVideoOption(streamUrl: String, suffix: String?, mimeType: String?, resolution: String?, needsAudioMux: Boolean) = MediaOption(
+    private fun toVideoOption(streamUrl: String, suffix: String?, mimeType: String?, resolution: String?, needsAudioMux: Boolean, cookie: String?) = MediaOption(
         streamUrl = streamUrl,
         fileExtension = suffix ?: "mp4",
         mimeType = mimeType ?: "video/mp4",
         label = resolution ?: "Video",
-        needsAudioMux = needsAudioMux
+        needsAudioMux = needsAudioMux,
+        cookie = cookie
     )
 
     private fun resolutionRank(resolution: String?): Int =
