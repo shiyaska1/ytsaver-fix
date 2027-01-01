@@ -58,7 +58,12 @@ fun SignInWebViewDialog(url: String, onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        configureAsDesktopBrowser(this)
+                        // Not configureAsDesktopBrowser: it overwrites the mobile Chrome UA
+                        // configureAsRealBrowser sets with a desktop one afterward, which is
+                        // exactly what made Google's own sign-in refuse this dialog ("This
+                        // browser or app may not be secure") — see that function's own doc
+                        // comment, which already says so.
+                        configureAsRealBrowser(this)
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                                 launchExternalUrlIfNeeded(view.context, request.url.toString())
