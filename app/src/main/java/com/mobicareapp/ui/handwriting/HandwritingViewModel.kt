@@ -936,6 +936,12 @@ class HandwritingViewModel(application: Application) : AndroidViewModel(applicat
     /** One screen as a picture (for sharing). */
     fun renderPage(index: Int): Bitmap = HandwritingExport.renderAll(listOf(_pages.value[index]), pageRatio, _normalFont.value)
 
+    /** Every screen as its own picture, in order - for a PDF with one page per screen instead of one tall stacked image. */
+    fun renderEachPage(skipBlank: Boolean = false): List<Bitmap> {
+        val pages = if (skipBlank) _pages.value.filterNot { it.items.isEmpty() && it.imagePath == null } else _pages.value
+        return pages.ifEmpty { listOf(HwPage()) }.map { HandwritingExport.renderAll(listOf(it), pageRatio, _normalFont.value) }
+    }
+
     /** False when every screen is blank (nothing written, no picture), so there is nothing worth uploading. */
     fun hasContent(): Boolean = _pages.value.any { it.items.isNotEmpty() || it.imagePath != null }
 

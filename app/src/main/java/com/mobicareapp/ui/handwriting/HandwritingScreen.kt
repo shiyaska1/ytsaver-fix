@@ -1,5 +1,6 @@
 package com.mobicareapp.ui.handwriting
 
+import android.graphics.pdf.PdfDocument
 import android.content.ClipData
 import androidx.compose.material.icons.filled.ArrowDropDown
 import kotlinx.coroutines.flow.first
@@ -72,6 +73,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.produceState
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.NoteAdd
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.heightIn
@@ -399,6 +403,36 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
         }
     }
 
+    // "Download as PDF": one page per screen (not stacked into one tall image), each sized to that
+    // screen's own picture so a PDF viewer shows them the same way the notepad does.
+    val pdfExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null) {
+            Toast.makeText(context, "Saving as PDF…", Toast.LENGTH_SHORT).show()
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bitmaps = viewModel.renderEachPage(skipBlank = true)
+                        val document = PdfDocument()
+                        try {
+                            bitmaps.forEachIndexed { i, bitmap ->
+                                val page = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, i + 1).create())
+                                page.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                                document.finishPage(page)
+                            }
+                            context.contentResolver.openOutputStream(uri)?.use { out -> document.writeTo(out) }
+                                ?: error("Couldn't write to the chosen place")
+                        } finally {
+                            document.close()
+                            bitmaps.forEach { it.recycle() }
+                        }
+                    }.isSuccess
+                }
+                Toast.makeText(context, if (ok) "Saved as a PDF" else "Couldn't save the PDF", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    var showDownloadChoice by remember { mutableStateOf(false) }
+
     // "Upload to my server": all pages stacked into one picture, sent to the same 1.jpg slot the
     // Transcribe screen uses, and the web address is copied to the clipboard.
     fun uploadAllPages() {
@@ -567,6 +601,27 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
             dismissButton = { TextButton(onClick = { ocrText = null }) { Text("Close") } }
         )
     }
+    if (showDownloadChoice) {
+        AlertDialog(
+            onDismissRequest = { showDownloadChoice = false },
+            title = { Text("Download all pages") },
+            text = { Text("All ${pages.size} screen(s) together, either way.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDownloadChoice = false
+                    AppLockManager.suppressNextLock()
+                    pdfExportLauncher.launch("Handwriting_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".pdf")
+                }) { Text("As a PDF (one page each)") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showDownloadChoice = false
+                    AppLockManager.suppressNextLock()
+                    exportLauncher.launch("Handwriting_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png")
+                }) { Text("As one tall image") }
+            }
+        )
+    }
     if (showStyle) {
         AlertDialog(
             onDismissRequest = { showStyle = false },
@@ -714,31 +769,40 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
     // instead of pushing it down, so nothing resizes while writing (no flicker), and the pad gets
     // all the rest of the screen.
     Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
-        // Compact toolbar.
+        // Compact toolbar - every icon here is deliberately small (34dp button, 18dp glyph), not the
+        // usual 48dp touch target, so the toolbar itself takes less height and the pad below gets
+        // more room to actually draw on.
         Row(
-            modifier = Modifier.fillMaxWidth().height(44.dp),
+            modifier = Modifier.fillMaxWidth().height(34.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
-            Text("${index + 1} / ${pages.size}", style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            IconButton(onClick = onBack, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+            }
+            Text("${index + 1} / ${pages.size}", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { selected = emptySet(); viewModel.undo() }, enabled = page.items.isNotEmpty(), modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Undo, contentDescription = "Undo")
+            IconButton(onClick = { selected = emptySet(); viewModel.undo() }, enabled = page.items.isNotEmpty(), modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Undo, contentDescription = "Undo", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { selected = emptySet(); viewModel.redo() }, enabled = page.redo.isNotEmpty(), modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Redo, contentDescription = "Redo")
+            IconButton(onClick = { selected = emptySet(); viewModel.redo() }, enabled = page.redo.isNotEmpty(), modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Redo, contentDescription = "Redo", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { showTypeText = true }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Keyboard, contentDescription = "Type text with the keyboard")
+            IconButton(onClick = { showDownloadChoice = true }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Download, contentDescription = "Download all pages", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { takePhoto() }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.PhotoCamera, contentDescription = "Take a photo")
+            IconButton(onClick = { showTypeText = true }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Keyboard, contentDescription = "Type text with the keyboard", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = { previewText = viewModel.combinedText(); onOverlay(HwOverlay.Preview) }, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Fullscreen, contentDescription = "Full preview of all pages")
+            IconButton(onClick = { takePhoto() }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.PhotoCamera, contentDescription = "Take a photo", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { previewText = viewModel.combinedText(); onOverlay(HwOverlay.Preview) }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Fullscreen, contentDescription = "Full preview of all pages", modifier = Modifier.size(18.dp))
             }
             Box {
-                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(18.dp))
+                }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text(if (autoFix) "Auto-fix spelling & grammar: ON" else "Auto-fix spelling & grammar: OFF") },
@@ -837,12 +901,8 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
                         DropdownMenuItem(text = { Text("Remove the picture from this page") }, onClick = { menuOpen = false; viewModel.removeImage() })
                     }
                     DropdownMenuItem(
-                        text = { Text("Download all pages as one image…") },
-                        onClick = {
-                            menuOpen = false
-                            AppLockManager.suppressNextLock()
-                            exportLauncher.launch("Handwriting_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png")
-                        }
+                        text = { Text("Download all pages…") },
+                        onClick = { menuOpen = false; showDownloadChoice = true }
                     )
                     DropdownMenuItem(
                         text = { Text("Upload all pages to my server (1.jpg)") },
@@ -1130,37 +1190,37 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
             }
         }
 
-        // Page navigation.
+        // Page navigation + per-page actions (clear/delete this screen) - small icons, same reasoning
+        // as the top toolbar: every dp saved here is a dp more for the pad above.
         Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(onClick = { viewModel.previousPage() }, enabled = index > 0) {
+            IconButton(onClick = { viewModel.previousPage() }, enabled = index > 0, modifier = Modifier.size(30.dp)) {
                 Icon(Icons.Default.ArrowBack, contentDescription = "Previous page", modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Prev", maxLines = 1)
             }
             Text(
-                "Page ${index + 1} of ${pages.size}",
-                style = MaterialTheme.typography.labelLarge,
+                "${index + 1}/${pages.size}",
+                style = MaterialTheme.typography.labelSmall,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
                 textAlign = TextAlign.Center
             )
-            // Filled when the page is full, plain otherwise; it works either way (on the last page it adds a new one).
-            if (pageFull) {
-                Button(onClick = { viewModel.nextPage() }) {
-                    Text("Next", maxLines = 1)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-            } else {
-                OutlinedButton(onClick = { viewModel.nextPage() }) {
-                    Text("Next", maxLines = 1)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
+            IconButton(onClick = { confirmClearPage = true }, enabled = page.items.isNotEmpty() || page.imagePath != null, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.ClearAll, contentDescription = "Clear this screen", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = { confirmDeletePage = true }, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Delete, contentDescription = "Delete this screen", modifier = Modifier.size(18.dp))
+            }
+            // "New page" - on the last page this adds a fresh one; on an earlier page it just moves
+            // forward, same as before, just without the wordy button.
+            IconButton(onClick = { viewModel.nextPage() }, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    if (pageFull || index == pages.lastIndex) Icons.Default.NoteAdd else Icons.Default.ArrowForward,
+                    contentDescription = if (pageFull || index == pages.lastIndex) "New page" else "Next page",
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
