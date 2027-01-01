@@ -65,6 +65,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DataSource
@@ -501,6 +502,14 @@ private fun StreamingPlayer(
     // long have I been waiting" counter asked for on top of it.
     var isBuffering by remember { mutableStateOf(false) }
     var bufferedSeconds by remember { mutableStateOf(0) }
+    // Every report of "2-3s buffering, then blank, nothing else happens" looks exactly like what
+    // an unreported PlaybackException would look like: ExoPlayer moves to STATE_IDLE and just
+    // stops, with no onPlaybackStateChanged(STATE_BUFFERING/READY/ENDED) transition to react to
+    // and nothing printed anywhere the user can see — there was no onPlayerError listener at all
+    // before this, so a real failure (expired signed URL, a reconnect coming back 403/404, a
+    // plain network drop) and "still genuinely loading" were indistinguishable on screen. Surface
+    // it instead of guessing further blind.
+    var playerErrorMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isBuffering) {
         if (isBuffering) {
@@ -575,6 +584,11 @@ private fun StreamingPlayer(
                         hasSeekedToResume = true
                         seekTo(resumePositionMs)
                     }
+                    if (playbackState != Player.STATE_IDLE) playerErrorMessage = null
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    playerErrorMessage = error.errorCodeName + ": " + (error.cause?.message ?: error.message ?: "unknown")
                 }
             })
             setMediaSource(mediaSource)
@@ -620,6 +634,11 @@ private fun StreamingPlayer(
                 CircularProgressIndicator(color = Color.White)
                 Spacer(modifier = Modifier.height(8.dp))
                 Text("Buffering… ${bufferedSeconds}s", color = Color.White)
+            }
+        } else if (playerErrorMessage != null) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Playback stopped:", color = Color.White)
+                Text(playerErrorMessage ?: "", color = Color(0xFFFF6E6E))
             }
         }
     }
