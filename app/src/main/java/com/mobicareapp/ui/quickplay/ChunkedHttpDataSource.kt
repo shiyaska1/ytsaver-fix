@@ -56,10 +56,19 @@ class ChunkedHttpDataSource(
         transferInitializing(dataSpec)
         openNextChunk()
         opened = true
+        // bytesRemainingInChunk is never a safe stand-in here, whatever it happens to hold — it's
+        // only ever this one 6MB-or-less chunk's own size (DefaultHttpDataSource.open() returns
+        // back whatever length WE asked for, not the server's true Content-Length, once we pass
+        // an explicit length of our own). Reporting that as the resource's whole length, on the
+        // one run where the real total genuinely couldn't be read from Content-Range, would tell
+        // the player a multi-hour video is only a few megabytes long — it loads that much, decides
+        // the file is now fully read, and shows a stuck, blank "finished" frame a couple of
+        // seconds in. Reporting C.LENGTH_UNSET (genuinely unknown) instead is what every other
+        // Media3 DataSource does when it can't determine a length up front, and just keeps
+        // reading via read() until the real end of the file turns up.
         val result = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
             knownTotalLength != C.LENGTH_UNSET.toLong() -> knownTotalLength - position
-            bytesRemainingInChunk > 0 -> bytesRemainingInChunk
             else -> C.LENGTH_UNSET.toLong()
         }
         transferStarted(dataSpec)
