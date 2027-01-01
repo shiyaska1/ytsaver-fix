@@ -54,6 +54,14 @@ object GenericVideoFetcher {
                 .header("Sec-Fetch-Site", "none")
                 .apply {
                     if (!pageCookie.isNullOrBlank()) header("Cookie", pageCookie)
+                    // Instagram's own web client always sends this fixed, publicly-known app id on
+                    // every page request — without it a plain request gets a stripped-down page
+                    // with none of the post's own embedded JSON (including its video URL), not an
+                    // error, which is why it looked like "can't find a video" rather than a
+                    // fetch failure.
+                    if (url.contains("instagram.com", ignoreCase = true)) {
+                        header("X-IG-App-ID", "936619743392459")
+                    }
                 }.build()
             val html = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Couldn't reach that page (server returned ${response.code})")
@@ -109,7 +117,8 @@ object GenericVideoFetcher {
         // under one of these keys depending on the video's age/type. HD first, escaped JSON forward
         // slashes (\/) and unicode-escaped ampersands (\u0026) both need undoing before the URL is
         // usable, which plain unescapeHtml doesn't cover.
-        for (key in listOf("playable_url_quality_hd", "playable_url", "browser_native_hd_url", "browser_native_sd_url", "hd_src", "sd_src")) {
+        // Same idea for Instagram reels/posts — "video_url" is the key its own embedded JSON uses.
+        for (key in listOf("playable_url_quality_hd", "playable_url", "browser_native_hd_url", "browser_native_sd_url", "hd_src", "sd_src", "video_url")) {
             Regex(""""$key"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { return unescapeJsonString(it) }
         }
         metaContent(html, "og:video:secure_url")?.let { return it }
