@@ -38,9 +38,23 @@ object GenericVideoFetcher {
             // sign-in dialog), WebView's CookieManager still has that session — reusing it here
             // means a page behind a login wall works without asking again.
             val pageCookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-            val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).apply {
-                if (!pageCookie.isNullOrBlank()) header("Cookie", pageCookie)
-            }.build()
+            // A real browser never sends just User-Agent — Facebook in particular answers a
+            // request missing the rest of a normal browser's header set (Accept, Accept-Language,
+            // an Upgrade-Insecure-Requests/Sec-Fetch set) with a flat 400 before it ever renders
+            // the page, which is exactly what made a share link that opens fine in any browser
+            // fail here with "server returned 400". These don't change what the page itself sends
+            // back, just whether it's willing to respond to this request at all.
+            val request = Request.Builder().url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Upgrade-Insecure-Requests", "1")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Site", "none")
+                .apply {
+                    if (!pageCookie.isNullOrBlank()) header("Cookie", pageCookie)
+                }.build()
             val html = client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw IOException("Couldn't reach that page (server returned ${response.code})")
                 response.body?.string() ?: ""
@@ -89,6 +103,15 @@ object GenericVideoFetcher {
     }
 
     private fun findVideoUrl(html: String): String? {
+        // Facebook's own og:video tag is frequently missing or a blank placeholder on a video
+        // post/share page (unlike most sites this fetcher targets) — the real file is a signed
+        // fbcdn.net URL embedded as a JSON string inside the page's own initial-state script,
+        // under one of these keys depending on the video's age/type. HD first, escaped JSON forward
+        // slashes (\/) and unicode-escaped ampersands (\u0026) both need undoing before the URL is
+        // usable, which plain unescapeHtml doesn't cover.
+        for (key in listOf("playable_url_quality_hd", "playable_url", "browser_native_hd_url", "browser_native_sd_url", "hd_src", "sd_src")) {
+            Regex(""""$key"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { return unescapeJsonString(it) }
+        }
         metaContent(html, "og:video:secure_url")?.let { return it }
         metaContent(html, "og:video:url")?.let { return it }
         metaContent(html, "og:video")?.let { return it }
@@ -118,6 +141,11 @@ object GenericVideoFetcher {
         val unescaped = unescapeHtml(maybeRelative)
         return runCatching { URL(URL(pageUrl), unescaped).toString() }.getOrDefault(unescaped)
     }
+
+    private fun unescapeJsonString(s: String): String = s
+        .replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .let { unescapeHtml(it) }
 
     private fun unescapeHtml(s: String): String = s
         .replace("&amp;", "&")
