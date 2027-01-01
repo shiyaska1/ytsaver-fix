@@ -41,7 +41,7 @@ object DecoderCapability {
         }
         return try {
             val format = MediaFormat.createVideoFormat(elementaryMime, width, height)
-            MediaCodecList(MediaCodecList.REGISTRY_MODE_ALL_CODECS).findDecoderForFormat(format) != null
+            MediaCodecList(MediaCodecList.ALL_CODECS).findDecoderForFormat(format) != null
         } catch (e: Exception) {
             // Couldn't ask the platform at all (an unrecognized format, or a lookup failure) —
             // treat it the same as "not supported" so the caller moves on to a lower candidate
