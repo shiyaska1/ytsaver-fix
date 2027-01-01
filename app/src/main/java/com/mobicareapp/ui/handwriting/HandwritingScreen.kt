@@ -433,8 +433,10 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
     }
     var showDownloadChoice by remember { mutableStateOf(false) }
 
-    // "Upload to my server": all pages stacked into one picture, sent to the same 1.jpg slot the
-    // Transcribe screen uses, and the web address is copied to the clipboard.
+    // "Upload to my server": every screen as its own page in one PDF (not stacked into one tall
+    // picture - a page-by-page PDF is what "upload all screens, each to a page" actually asked
+    // for), sent to the same kind of fixed slot the Transcribe screen uses for 1.jpg, just as
+    // 1.pdf instead, and the web address is copied to the clipboard.
     fun uploadAllPages() {
         if (!PersonalServerSettings.isConfigured(context)) {
             Toast.makeText(
@@ -453,13 +455,20 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bitmap = viewModel.renderAllPages(skipBlank = true)
-                    val file = File(context.cacheDir, "handwriting_upload.jpg")
+                    val bitmaps = viewModel.renderEachPage(skipBlank = true)
+                    val file = File(context.cacheDir, "handwriting_upload.pdf")
+                    val document = PdfDocument()
                     try {
-                        FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out) }
-                        PersonalServerUploader.uploadFile(context, file, "image/jpeg", isVideo = false).getOrThrow()
+                        bitmaps.forEachIndexed { i, bitmap ->
+                            val pdfPage = document.startPage(PdfDocument.PageInfo.Builder(bitmap.width, bitmap.height, i + 1).create())
+                            pdfPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                            document.finishPage(pdfPage)
+                        }
+                        FileOutputStream(file).use { out -> document.writeTo(out) }
+                        PersonalServerUploader.uploadAs(context, Uri.fromFile(file), "application/pdf", "1.pdf").getOrThrow()
                     } finally {
-                        bitmap.recycle()
+                        document.close()
+                        bitmaps.forEach { it.recycle() }
                         file.delete()
                     }
                 }
@@ -467,7 +476,7 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
             result
                 .onSuccess {
                     val folder = (PersonalServerSettings.getUploadUrl(context) ?: "").substringBeforeLast('/')
-                    val message = "Uploaded to the following URL(s):\nImage: $folder/1.jpg"
+                    val message = "Uploaded to the following URL(s):\nPDF: $folder/1.pdf"
                     context.getSystemService(ClipboardManager::class.java)
                         .setPrimaryClip(ClipData.newPlainText("Uploaded URL", message))
                     uploadMessage = message
@@ -905,7 +914,7 @@ private fun HandwritingContent(onBack: () -> Unit, overlay: HwOverlay, onOverlay
                         onClick = { menuOpen = false; showDownloadChoice = true }
                     )
                     DropdownMenuItem(
-                        text = { Text("Upload all pages to my server (1.jpg)") },
+                        text = { Text("Upload all pages to my server (1.pdf)") },
                         onClick = { menuOpen = false; uploadAllPages() }
                     )
                     DropdownMenuItem(text = { Text("Clear this screen (keep it, empty it)") }, onClick = { menuOpen = false; confirmClearPage = true })
