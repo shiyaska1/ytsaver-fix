@@ -68,25 +68,33 @@ object GenericVideoFetcher {
                 response.body?.string() ?: ""
             }
 
-            val videoUrl = findVideoUrl(html)
-                ?: throw IOException("Couldn't find a downloadable video on that page.")
+            // A page can carry more than one URL that merely LOOKS like a video link (a thumbnail
+            // sitting next to the real file, an ad creative, a stray JSON field that happens to
+            // match one of these patterns) — trusting the very first match blind is what made
+            // "can't download or play" show up as a deep ExoPlayer parsing error instead of a
+            // clear "that wasn't really a video" one. Each candidate is checked against the real
+            // server response before being trusted; a manifest (.m3u8/.mpd is a text playlist,
+            // not something a Content-Type probe can usefully confirm either way) is trusted by
+            // its extension alone, same as before.
+            val candidates = findVideoUrlCandidates(html)
+                .map { resolveUrl(url, it) }
+                .distinct()
+            if (candidates.isEmpty()) throw IOException("Couldn't find a downloadable video on that page.")
+            val resolvedStreamUrl = candidates.firstOrNull { candidate ->
+                val ext = extensionFor(candidate)
+                ext == "m3u8" || ext == "mpd" || probeIsMedia(candidate, pageCookie, url)
+            } ?: throw IOException("Found a link on that page, but it isn't a playable video.")
+
             val title = unescapeHtml(metaContent(html, "og:title") ?: titleTag(html) ?: "Downloaded video")
             val thumbnail = metaContent(html, "og:image")?.let { unescapeHtml(resolveUrl(url, it)) }
 
-            val extension = when {
-                videoUrl.contains(".m3u8") -> "m3u8"
-                videoUrl.contains(".mpd") -> "mpd"
-                videoUrl.contains(".webm") -> "webm"
-                else -> "mp4"
-            }
+            val extension = extensionFor(resolvedStreamUrl)
             val mimeType = when (extension) {
                 "m3u8" -> "application/vnd.apple.mpegurl"
                 "mpd" -> "application/dash+xml"
                 "webm" -> "video/webm"
                 else -> "video/mp4"
             }
-
-            val resolvedStreamUrl = resolveUrl(url, videoUrl)
             // Many sites only serve the video to a request whose Referer matches the page that
             // linked it, and/or the same signed-in session as the page itself — both carried
             // through to DownloadService via MediaOption.
@@ -116,7 +124,8 @@ object GenericVideoFetcher {
         }
     }
 
-    private fun findVideoUrl(html: String): String? {
+    private fun findVideoUrlCandidates(html: String): List<String> {
+        val candidates = mutableListOf<String>()
         // Facebook's own og:video tag is frequently missing or a blank placeholder on a video
         // post/share page (unlike most sites this fetcher targets) — the real file is a signed
         // fbcdn.net URL embedded as a JSON string inside the page's own initial-state script,
@@ -125,19 +134,49 @@ object GenericVideoFetcher {
         // usable, which plain unescapeHtml doesn't cover.
         // Same idea for Instagram reels/posts — "video_url" is the key its own embedded JSON uses.
         for (key in listOf("playable_url_quality_hd", "playable_url", "browser_native_hd_url", "browser_native_sd_url", "hd_src", "sd_src", "video_url")) {
-            Regex(""""$key"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { return unescapeJsonString(it) }
+            Regex(""""$key"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { candidates += unescapeJsonString(it) }
         }
-        metaContent(html, "og:video:secure_url")?.let { return it }
-        metaContent(html, "og:video:url")?.let { return it }
-        metaContent(html, "og:video")?.let { return it }
-        metaContent(html, "twitter:player:stream")?.let { return it }
+        metaContent(html, "og:video:secure_url")?.let { candidates += it }
+        metaContent(html, "og:video:url")?.let { candidates += it }
+        metaContent(html, "og:video")?.let { candidates += it }
+        metaContent(html, "twitter:player:stream")?.let { candidates += it }
         Regex("""<(?:video|source)\b[^>]*\bsrc=["']([^"']+\.(?:mp4|webm|m3u8|mpd)[^"']*)["']""", RegexOption.IGNORE_CASE)
-            .find(html)?.groupValues?.get(1)?.let { return it }
-        Regex("""["'](https?:[^"']+\.m3u8[^"']*)["']""").find(html)?.groupValues?.get(1)?.let { return it }
-        Regex("""["'](https?:[^"']+\.mpd[^"']*)["']""").find(html)?.groupValues?.get(1)?.let { return it }
-        Regex(""""contentUrl"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { return it }
-        return null
+            .find(html)?.groupValues?.get(1)?.let { candidates += it }
+        Regex("""["'](https?:[^"']+\.m3u8[^"']*)["']""").find(html)?.groupValues?.get(1)?.let { candidates += it }
+        Regex("""["'](https?:[^"']+\.mpd[^"']*)["']""").find(html)?.groupValues?.get(1)?.let { candidates += it }
+        Regex(""""contentUrl"\s*:\s*"([^"]+)"""").find(html)?.groupValues?.get(1)?.let { candidates += it }
+        return candidates
     }
+
+    private fun extensionFor(videoUrl: String): String = when {
+        videoUrl.contains(".m3u8") -> "m3u8"
+        videoUrl.contains(".mpd") -> "mpd"
+        videoUrl.contains(".webm") -> "webm"
+        else -> "mp4"
+    }
+
+    // A candidate pulled out of the page's markup/JSON by pattern alone might not actually be a
+    // video at all - a thumbnail, an ad creative, or a stray JSON field that happened to match
+    // one of findVideoUrlCandidates' patterns. Confirming the server's own Content-Type before
+    // committing to it turns that into a clear "wasn't really a video" instead of the cryptic
+    // ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ExoPlayer gives when it's handed the wrong thing.
+    // A ranged GET, not a plain HEAD: plenty of CDN-fronted media hosts don't answer HEAD at all.
+    private fun probeIsMedia(url: String, cookie: String?, referer: String): Boolean = runCatching {
+        val request = Request.Builder().url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", referer)
+            .header("Range", "bytes=0-0")
+            .apply { if (!cookie.isNullOrBlank()) header("Cookie", cookie) }
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful && response.code != 206) return@runCatching false
+            val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                // No Content-Type at all is unusual but not itself disqualifying - some CDNs omit
+                // it on a raw file while still serving it correctly.
+                ?: return@runCatching true
+            contentType.startsWith("video/") || contentType.startsWith("audio/") || contentType == "application/octet-stream"
+        }
+    }.getOrDefault(false)
 
     private fun metaContent(html: String, property: String): String? {
         Regex("""<meta[^>]*property=["']$property["'][^>]*content=["']([^"']+)["']""")
