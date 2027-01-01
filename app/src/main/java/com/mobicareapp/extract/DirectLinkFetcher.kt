@@ -22,8 +22,13 @@ object DirectLinkFetcher {
         // the HEAD and the ranged-GET probe below — over 30s before the user saw any error at
         // all, and the same wait again on every retry. Capping the whole call (connect+write+read
         // together) is what actually bounds that.
-        .callTimeout(10, TimeUnit.SECONDS)
-        .connectTimeout(10, TimeUnit.SECONDS)
+        // 10s was tight enough that a server slow to respond on just this one request (a flaky
+        // connection, a backend that builds the file on demand) looked identical to "can't reach
+        // it at all" and fell straight through to GenericVideoFetcher's HTML scraper, which can
+        // never find anything in a raw video file's bytes — "couldn't find a downloadable video
+        // on that page" for a link that plainly was one, on a retry's worth of bad luck.
+        .callTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             chain.proceed(chain.request().newBuilder().header("User-Agent", BROWSER_USER_AGENT).build())
         }
@@ -76,6 +81,19 @@ object DirectLinkFetcher {
             contentType == "application/dash+xml"
 
     private fun probeHeaders(url: String, cookie: String?): Headers {
+        // One retry before giving up — a genuinely unreachable host fails both attempts just as
+        // fast as before, but a server that stumbled once (the flaky case this exists for) gets
+        // the second chance a plain paste-and-watch doesn't otherwise ask for.
+        var lastError: Throwable? = null
+        repeat(2) {
+            runCatching { probeHeadersOnce(url, cookie) }
+                .onSuccess { return it }
+                .onFailure { lastError = it }
+        }
+        throw lastError ?: java.io.IOException("Couldn't reach that link.")
+    }
+
+    private fun probeHeadersOnce(url: String, cookie: String?): Headers {
         val headRequest = Request.Builder().url(url).head().apply {
             if (!cookie.isNullOrBlank()) header("Cookie", cookie)
         }.build()
