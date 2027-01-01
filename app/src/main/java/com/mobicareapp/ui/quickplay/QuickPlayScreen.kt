@@ -91,6 +91,7 @@ import com.mobicareapp.extract.MediaOption
 import com.mobicareapp.extract.RelatedVideo
 import com.mobicareapp.extract.YoutubeStreamFetcher
 import com.mobicareapp.quickplay.WatchLaterStore
+import com.mobicareapp.ui.browser.SignInWebViewDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -138,6 +139,11 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
     var saveTicked by remember(currentUrl) { mutableStateOf(false) }
     var muxJob by remember { mutableStateOf<Job?>(null) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    // Bumped to re-run the fetch below without changing currentUrl — used after the user signs in
+    // (see needsYoutubeSignIn/SignInWebViewDialog) since YouTube's "confirm you're not a bot" gate
+    // only ever clears once a request actually carries a signed-in session cookie.
+    var retryTrigger by remember(currentUrl) { mutableStateOf(0) }
+    var showYoutubeSignIn by remember { mutableStateOf(false) }
     // "I waited a long time but nothing played, why?" — resolving the link itself (looking up the
     // video's real stream URLs) can take a while on a slow connection with nothing on screen
     // saying so beyond a bare spinner. This counts the wait out loud.
@@ -175,7 +181,7 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    LaunchedEffect(currentUrl) {
+    LaunchedEffect(currentUrl, retryTrigger) {
         val result = if (DirectLinkFetcher.looksLikeYoutubeUrl(currentUrl)) {
             YoutubeStreamFetcher.fetch(currentUrl)
         } else {
@@ -263,6 +269,21 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
         }
     }
 
+    // YouTube occasionally decides an IP looks like a bot and demands a signed-in session before
+    // it will serve anything at all (NewPipeExtractor's own LOGIN_REQUIRED message, unrelated to
+    // this app's own sign-in for other sites) — the one case an anonymous fetch genuinely cannot
+    // work around, so offer the one thing that can: signing in to youtube.com in a real WebView,
+    // whose cookie OkHttpNewPipeDownloader then carries on every later extractor request.
+    fun needsYoutubeSignIn(message: String) =
+        message.contains("LOGIN_REQUIRED", ignoreCase = true) || message.contains("not a bot", ignoreCase = true)
+
+    if (showYoutubeSignIn) {
+        SignInWebViewDialog(url = "https://www.youtube.com", onDismiss = {
+            showYoutubeSignIn = false
+            retryTrigger++
+        })
+    }
+
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     if (isLandscape) {
@@ -293,7 +314,13 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                     }
                 }
                 is QuickPlayState.Error -> {
-                    Text(s.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.align(Alignment.Center).padding(16.dp))
+                    Column(modifier = Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(s.message, color = MaterialTheme.colorScheme.error)
+                        if (needsYoutubeSignIn(s.message)) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(onClick = { showYoutubeSignIn = true }) { Text("Sign in to YouTube") }
+                        }
+                    }
                 }
             }
             IconButton(
@@ -339,6 +366,9 @@ fun QuickPlayScreen(rawUrl: String, resumePositionMs: Long = 0, onClose: () -> U
                 }
                 is QuickPlayState.Error -> {
                     Text(s.message, color = MaterialTheme.colorScheme.error)
+                    if (needsYoutubeSignIn(s.message)) {
+                        Button(onClick = { showYoutubeSignIn = true }) { Text("Sign in to YouTube") }
+                    }
                     Button(onClick = onClose) { Text("Close") }
                 }
                 is QuickPlayState.Ready -> {

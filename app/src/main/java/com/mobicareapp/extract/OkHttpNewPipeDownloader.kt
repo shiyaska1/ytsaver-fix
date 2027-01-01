@@ -1,5 +1,6 @@
 package com.mobicareapp.extract
 
+import android.webkit.CookieManager
 import okhttp3.OkHttpClient
 import okhttp3.Request as OkRequest
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -39,6 +40,19 @@ class OkHttpNewPipeDownloader private constructor() : Downloader() {
             }
         }
 
+        // YouTube occasionally answers an anonymous (signed-out) request with
+        // LOGIN_REQUIRED/"confirm you're not a bot" from certain IPs — carrying the same
+        // session cookie a real browser would, once the user has signed in to youtube.com in
+        // the in-app WebView (SignInWebViewDialog), is the one thing that actually resolves
+        // that rather than retrying the identical anonymous request. Only added when the
+        // request doesn't already specify its own Cookie header, and only for youtube.com/
+        // googlevideo.com requests — not every NewPipeExtractor call needs it.
+        val hasOwnCookieHeader = request.headers().keys.any { it.equals("Cookie", ignoreCase = true) }
+        if (!hasOwnCookieHeader && isYoutubeHost(request.url())) {
+            val cookie = runCatching { CookieManager.getInstance().getCookie("https://www.youtube.com") }.getOrNull()
+            if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+        }
+
         client.newCall(builder.build()).execute().use { response ->
             if (response.code == 429) {
                 throw IOException("Rate limited (429) while fetching ${request.url()}")
@@ -51,6 +65,11 @@ class OkHttpNewPipeDownloader private constructor() : Downloader() {
                 response.request.url.toString()
             )
         }
+    }
+
+    private fun isYoutubeHost(url: String): Boolean {
+        val host = runCatching { java.net.URI(url).host }.getOrNull()?.lowercase() ?: return false
+        return host.endsWith("youtube.com") || host.endsWith("googlevideo.com") || host == "youtu.be"
     }
 
     companion object {
